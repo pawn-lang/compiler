@@ -1,0 +1,6 @@
+{
+  'test_type': 'runtime',
+  'output': """Strict types OK
+strict_types_basic.amx returns 0""",
+  'should_fail': False
+}

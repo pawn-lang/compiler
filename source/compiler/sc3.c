@@ -409,6 +409,7 @@ static int skim(int *opstr,void (*testfunc)(int),int dropval,int endval,
       setlabel(endlab);
       lval->sym=NULL;
       lval->tag=pc_addtag("bool");  /* force tag to be "bool" */
+      lval->strict_type=stBOOL;
       if (allconst) {
         lval->ident=iCONSTEXPR;
         lval->constval=constval;
@@ -575,6 +576,7 @@ static int plnge(int *opstr,int opoff,int (*hier)(value *lval),value *lval,
       } /* if */
     } /* if */
     plnge2(op1[opidx],hier,lval,&lval2);
+    lval->strict_type=stNONE;
     if (op1[opidx]==ob_and || op1[opidx]==ob_or)
       bitwise_opercount++;
     if (forcetag!=NULL)
@@ -619,6 +621,7 @@ static int plnge_rel(int *opstr,int opoff,int (*hier)(value *lval),value *lval)
   } while (nextop(&opidx,opstr)); /* enddo */
   lval->constval=lval->boolresult;
   lval->tag=pc_addtag("bool");    /* force tag to be "bool" */
+  lval->strict_type=stBOOL;
   return FALSE;         /* result of expression is not an lvalue */
 }
 
@@ -818,6 +821,7 @@ SC_FUNC int expression(cell *val,int *tag,symbol **symptr,int chkfuncresult)
     checkfunction(&lval);
   sc_last_expr_ident=lval.ident;
   sc_last_expr_is_string=lval.is_string;
+  sc_last_expr_strict_type=lval.strict_type;
   return lval.ident;
 }
 
@@ -1019,11 +1023,13 @@ static int hier14(value *lval1)
       pushreg(sPRI);
       if (hier14(&lval2))
         rvalue(&lval2);
+      check_strict_type(stSTRING,lval2.strict_type,lval2.tag,lval2.ident,lval2.is_string);
       pushreg(sPRI);
       call_slice_rt(lval2.is_string ? "__str_concat" : "__str_append_cstr",2);
     } else {
       if (hier14(&lval2))
         rvalue(&lval2);
+      check_strict_type(stSTRING,lval2.strict_type,lval2.tag,lval2.ident,lval2.is_string);
       if (!lval2.is_string && (lval2.ident==iARRAY || lval2.ident==iREFARRAY)) {
         pushreg(sPRI);
         call_slice_rt("__str_from_cstr",1);
@@ -1033,6 +1039,7 @@ static int hier14(value *lval1)
     clear_value(lval1);
     lval1->ident=iEXPRESSION;
     lval1->is_string=TRUE;
+    lval1->strict_type=stSTRING;
     if (lval3.sym!=NULL)
       markusage(lval3.sym,uWRITTEN);
     pc_sideeffect=TRUE;
@@ -1172,16 +1179,26 @@ static int hier14(value *lval1)
     } /* if */
   } else {
     /* left operand is not an array, right operand should then not be either */
-    if (lval2.ident==iARRAY || lval2.ident==iREFARRAY)
+    if (lval3.strict_type==stANY && !oper && !lval2.is_string
+        && (lval2.ident==iARRAY || lval2.ident==iREFARRAY))
+    {
+      sc_need_slice_rt=TRUE;
+      pushreg(sPRI);
+      call_slice_rt("__str_from_cstr",1);
+    } else if (lval3.strict_type>=stINT) {
+      check_strict_type(lval3.strict_type,lval2.strict_type,lval2.tag,lval2.ident,lval2.is_string);
+    } else if (lval2.ident==iARRAY || lval2.ident==iREFARRAY) {
       error(6);         /* must be assigned to an array */
+    } /* if */
   } /* if */
   if (leftarray) {
     memcopy(val*sizeof(cell));
   } else {
-    check_userop(NULL,lval2.tag,lval3.tag,2,&lval3,&lval2.tag);
+    if (lval3.strict_type==stNONE)
+      check_userop(NULL,lval2.tag,lval3.tag,2,&lval3,&lval2.tag);
     store(&lval3);      /* now, store the expression result */
   } /* if */
-  if (!oper)
+  if (!oper && lval3.strict_type==stNONE)
     check_tagmismatch(lval3.tag,lval2.tag,TRUE,-1); /* tagname mismatch (if "oper", warning already given in plunge2()) */
   if (lval3.sym)
     markusage(lval3.sym,uWRITTEN);
@@ -2141,6 +2158,7 @@ static int primary(value *lval)
       lval->tag=sym->tag;
       lval->is_slice=(char)((sym->flags & flagSLICE)!=0);
       lval->is_string=(char)((sym->flags & flagSTRING)!=0);
+      lval->strict_type=sym->strict_type;
       if (sym->ident==iARRAY || sym->ident==iREFARRAY) {
         address(sym,sPRI);  /* get starting address in primary register */
         return FALSE;       /* return 0 for array (not lvalue) */
@@ -2165,6 +2183,7 @@ static int primary(value *lval)
         lval->tag=sym->tag;
         lval->is_slice=(char)((sym->flags & flagSLICE)!=0);
         lval->is_string=(char)((sym->flags & flagSTRING)!=0);
+        lval->strict_type=sym->strict_type;
         if (sym->ident==iARRAY || sym->ident==iREFARRAY) {
           address(sym,sPRI);    /* get starting address in primary register */
           return FALSE;         /* return 0 for array (not lvalue) */
@@ -2375,6 +2394,7 @@ static void clear_value(value *lval)
   lval->boolresult=FALSE;
   lval->is_slice=FALSE;
   lval->is_string=FALSE;
+  lval->strict_type=stNONE;
   /* do not clear lval->arrayidx, it is preset in hier14() */
   /* do not clear lval->cmptag */
 }
@@ -2497,6 +2517,7 @@ static int nesting=0;
   } else {
     lval_result->is_slice=(char)((sym->flags & flagSLICE)!=0);
     lval_result->is_string=(char)((sym->flags & flagSTRING)!=0);
+    lval_result->strict_type=sym->strict_type;
   } /* if */
   locheap=decl_heap;
 
@@ -2668,12 +2689,18 @@ static int nesting=0;
             append_constval(&taglst,arg[argidx].name,lval.tag,0);
           break;
         case iVARIABLE:
-          if (arg[argidx].is_string && !lval.is_string
+          if ((arg[argidx].is_string || arg[argidx].strict_type==stANY) && !lval.is_string
               && (lval.ident==iARRAY || lval.ident==iREFARRAY))
           {
             sc_need_slice_rt=TRUE;
             pushreg(sPRI);
             call_slice_rt("__str_from_cstr",1);
+          } else if (arg[argidx].strict_type>=stINT) {
+            if (lval.ident==iLABEL || lval.ident==iFUNCTN || lval.ident==iREFFUNC)
+              error(35,argidx+1); /* argument type mismatch */
+            if (lvalue && lval.ident!=iARRAY && lval.ident!=iREFARRAY)
+              rvalue(&lval);      /* get value (direct or indirect) */
+            check_strict_type(arg[argidx].strict_type,lval.strict_type,lval.tag,lval.ident,lval.is_string);
           } else {
             if (lval.ident==iLABEL || lval.ident==iFUNCTN || lval.ident==iREFFUNC
                 || lval.ident==iARRAY || lval.ident==iREFARRAY)
@@ -2683,8 +2710,10 @@ static int nesting=0;
           } /* if */
           /* otherwise, the expression result is already in PRI */
           assert(arg[argidx].numtags>0);
-          check_userop(NULL,lval.tag,arg[argidx].tags[0],2,NULL,&lval.tag);
-          check_tagmismatch_multiple(arg[argidx].tags,arg[argidx].numtags,lval.tag,-1);
+          if (arg[argidx].strict_type==stNONE) {
+            check_userop(NULL,lval.tag,arg[argidx].tags[0],2,NULL,&lval.tag);
+            check_tagmismatch_multiple(arg[argidx].tags,arg[argidx].numtags,lval.tag,-1);
+          }
           if (lval.tag!=0)
             append_constval(&taglst,arg[argidx].name,lval.tag,0);
           argidx++;               /* argument done */

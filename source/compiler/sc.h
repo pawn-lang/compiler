@@ -108,6 +108,7 @@ typedef struct s_arginfo {  /* function argument info */
   int defvalue_tag;     /* tag of the default value */
   char is_slice;        /* TRUE if this argument is a Go-style slice */
   char is_string;       /* TRUE if this argument is a dynamic string */
+  char strict_type;     /* stNONE, stANY, stINT, stFLOAT, stBOOL, stSTRING */
 } arginfo;
 
 /*  Equate table, tagname table, library table */
@@ -181,7 +182,16 @@ typedef struct s_symbol {
   capture_item_t *capture_list; /* captured variables from parent function */
   struct s_symbol *mangled_sym; /* for local inline function: pointer to global static func */
   short is_inline_func;         /* TRUE if this is an __inline nested function */
+  char strict_type;             /* stNONE, stANY, stINT, stFLOAT, stBOOL, stSTRING */
 } symbol;
+
+/* Strict type annotations */
+#define stNONE    0   /* legacy untyped or classic tagged symbol */
+#define stANY     1   /* explicit ': any' or untyped scalar (compatible with all types) */
+#define stINT     2   /* strict integer */
+#define stFLOAT   3   /* strict float (tag Float) */
+#define stBOOL    4   /* strict boolean (tag bool) */
+#define stSTRING  5   /* strict dynamic string (flagSTRING) */
 
 
 /*  Possible entries for "ident". These are used in the "symbol", "value"
@@ -287,6 +297,7 @@ typedef struct s_value {
   cell *arrayidx;       /* last used array indices, for checking self assignment */
   char is_slice;        /* TRUE if expression is a Go-style slice */
   char is_string;       /* TRUE if expression is a dynamic string */
+  char strict_type;     /* strict type of expression (stNONE..stSTRING) */
 } value;
 
 /*  "while" statement queue (also used for "for" and "do - while" loops) */
@@ -995,6 +1006,11 @@ SC_VDECL int sc_need_slice_rt;
 SC_VDECL int sc_slice_rt_injected;
 SC_VDECL int sc_last_expr_ident;
 SC_VDECL int sc_last_expr_is_string;
+SC_VDECL int sc_last_expr_strict_type;
+SC_FUNC int strict_type_from_name(const char *name);
+SC_FUNC const char *strict_type_name(int stype);
+SC_FUNC int infer_expr_strict_type(int expr_stype, int expr_tag, int expr_ident, int expr_is_string);
+SC_FUNC int check_strict_type(int formal_stype, int actual_stype, int actual_tag, int actual_ident, int actual_is_string);
 SC_FUNC int plunge_slice_runtime(void);
 SC_FUNC int is_slice_runtime_file(void *f);
 SC_FUNC char *read_slice_runtime_line(unsigned char *line, int num);

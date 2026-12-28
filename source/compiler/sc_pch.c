@@ -143,7 +143,7 @@ static int buf_read_str_alloc(pch_buf_t *b, char **out)
  * ------------------------------------------------------------------------- */
 
 #define PCH_MAGIC   0x32484350U /* 'P','C','H','2' */
-#define PCH_FMT_VER 1U
+#define PCH_FMT_VER 2U
 
 typedef struct s_pch_header {
     uint32_t magic;
@@ -420,6 +420,7 @@ void pch_capture_pass1_state(void)
         buf_write_i32(b, (int32_t)sym->fnumber);
         buf_write_i32(b, (int32_t)sym->lnumber);
         buf_write_i16(b, (int16_t)sym->is_inline_func);
+        buf_write_u8(b, (uint8_t)sym->strict_type);
         buf_write_str(b, sym->documentation);
 
         buf_write_i32(b, find_sym_index(sym_arr, sym_count, sym->parent));
@@ -461,6 +462,7 @@ void pch_capture_pass1_state(void)
                 buf_write_i32(b, arg->defvalue_tag);
                 buf_write_u8(b, (uint8_t)arg->is_slice);
                 buf_write_u8(b, (uint8_t)arg->is_string);
+                buf_write_u8(b, (uint8_t)arg->strict_type);
                 if (arg->hasdefault) {
                     if (arg->ident == iARRAY || arg->ident == iREFARRAY) {
                         buf_write_i32(b, arg->defvalue.array.size);
@@ -649,7 +651,7 @@ int pch_restore_pass1_state(void *inpf_org_handle, char *inpfname_buf, int *out_
     for (int s = 0; s < sym_count; s++) {
         symbol *sym = (symbol *)calloc(1, sizeof(symbol));
         char *nm = NULL, *doc = NULL;
-        uint8_t vc = 0, id = 0, fl = 0, xkind = 0, dkind = 0;
+        uint8_t vc = 0, id = 0, fl = 0, st = 0, xkind = 0, dkind = 0;
         int16_t usg = 0, inl = 0;
         int32_t cmp = 0, tg = 0, fn = 0, ln = 0;
 
@@ -670,6 +672,7 @@ int pch_restore_pass1_state(void *inpf_org_handle, char *inpfname_buf, int *out_
             !buf_read_i32(b, &fn) ||
             !buf_read_i32(b, &ln) ||
             !buf_read_i16(b, &inl) ||
+            !buf_read_u8(b, &st) ||
             !buf_read_str_alloc(b, &doc))
             return 0;
 
@@ -682,6 +685,7 @@ int pch_restore_pass1_state(void *inpf_org_handle, char *inpfname_buf, int *out_
         sym->fnumber  = fn;
         sym->lnumber  = ln;
         sym->is_inline_func = inl;
+        sym->strict_type    = (char)st;
         sym->documentation  = doc;
 
         if (!buf_read_i32(b, &parent_idx[s]) ||
@@ -717,7 +721,7 @@ int pch_restore_pass1_state(void *inpf_org_handle, char *inpfname_buf, int *out_
                 for (int a = 0; a < acnt; a++) {
                     arginfo *arg = &sym->dim.arglist[a];
                     char *anm = NULL;
-                    uint8_t aid = 0, aus = 0, hasd = 0, issl = 0, isst = 0;
+                    uint8_t aid = 0, aus = 0, hasd = 0, issl = 0, isst = 0, ast = 0;
                     int32_t nt = 0, nd = 0, dvt = 0;
                     if (!buf_read_str_alloc(b, &anm)) return 0;
                     if (anm) { strncpy(arg->name, anm, sNAMEMAX); arg->name[sNAMEMAX] = '\0'; free(anm); }
@@ -736,13 +740,15 @@ int pch_restore_pass1_state(void *inpf_org_handle, char *inpfname_buf, int *out_
                         !buf_read_u8(b, &hasd) ||
                         !buf_read_i32(b, &dvt) ||
                         !buf_read_u8(b, &issl) ||
-                        !buf_read_u8(b, &isst))
+                        !buf_read_u8(b, &isst) ||
+                        !buf_read_u8(b, &ast))
                         return 0;
                     arg->numdim = nd;
                     arg->hasdefault = hasd;
                     arg->defvalue_tag = dvt;
                     arg->is_slice = (char)issl;
                     arg->is_string = (char)isst;
+                    arg->strict_type = (char)ast;
                     if (hasd) {
                         if (arg->ident == iARRAY || arg->ident == iREFARRAY) {
                             uint8_t has_data = 0;
@@ -982,7 +988,7 @@ int pch_restore_for_reparse(void *inpf_org_handle, int *out_fline)
     for (int s = 0; s < sym_count; s++) {
         char *nm = NULL, *doc = NULL;
         cell addr = 0, codeaddr = 0;
-        uint8_t vc = 0, id = 0, fl = 0, xkind = 0, dkind = 0;
+        uint8_t vc = 0, id = 0, fl = 0, st = 0, xkind = 0, dkind = 0;
         int16_t usg = 0, inl = 0;
         int32_t cmp = 0, tg = 0, fn = 0, ln = 0;
         int32_t pidx = -1, cidx = -1, midx = -1;
@@ -993,7 +999,7 @@ int pch_restore_for_reparse(void *inpf_org_handle, int *out_fline)
             !buf_read_i16(b, &usg) || !buf_read_u8(b, &fl) ||
             !buf_read_i32(b, &cmp) || !buf_read_i32(b, &tg) ||
             !buf_read_i32(b, &fn) || !buf_read_i32(b, &ln) ||
-            !buf_read_i16(b, &inl) || !buf_read_str_alloc(b, &doc) ||
+            !buf_read_i16(b, &inl) || !buf_read_u8(b, &st) || !buf_read_str_alloc(b, &doc) ||
             !buf_read_i32(b, &pidx) || !buf_read_i32(b, &cidx) || !buf_read_i32(b, &midx) ||
             !buf_read_u8(b, &xkind)) {
             free(nm); free(doc); return 0;
@@ -1016,7 +1022,7 @@ int pch_restore_for_reparse(void *inpf_org_handle, int *out_fline)
                 for (int a = 0; a < acnt; a++) {
                     arginfo tmp_arg;
                     arginfo *arg = parsed_arglist ? &parsed_arglist[a] : &tmp_arg;
-                    char *anm = NULL; uint8_t aid = 0, aus = 0, hasd = 0, issl = 0, isst = 0;
+                    char *anm = NULL; uint8_t aid = 0, aus = 0, hasd = 0, issl = 0, isst = 0, ast = 0;
                     int32_t nt = 0, nd = 0, dvt = 0;
                     memset(&tmp_arg, 0, sizeof(tmp_arg));
                     if (!buf_read_str_alloc(b, &anm) || !buf_read_u8(b, &aid) || !buf_read_u8(b, &aus) || !buf_read_i32(b, &nt)) { free(anm); free(nm); free(doc); return 0; }
@@ -1029,9 +1035,9 @@ int pch_restore_for_reparse(void *inpf_org_handle, int *out_fline)
                         if (parsed_arglist) arg->tags = tt; else free(tt);
                     }
                     if (!buf_read_i32(b, &nd) || !buf_read(b, arg->dim, sizeof(arg->dim)) || !buf_read(b, arg->idxtag, sizeof(arg->idxtag)) ||
-                        !buf_read_u8(b, &hasd) || !buf_read_i32(b, &dvt) || !buf_read_u8(b, &issl) || !buf_read_u8(b, &isst)) { free(nm); free(doc); return 0; }
+                        !buf_read_u8(b, &hasd) || !buf_read_i32(b, &dvt) || !buf_read_u8(b, &issl) || !buf_read_u8(b, &isst) || !buf_read_u8(b, &ast)) { free(nm); free(doc); return 0; }
                     arg->numdim = nd; arg->hasdefault = hasd; arg->defvalue_tag = dvt;
-                    arg->is_slice = (char)issl; arg->is_string = (char)isst;
+                    arg->is_slice = (char)issl; arg->is_string = (char)isst; arg->strict_type = (char)ast;
                     if (hasd) {
                         if (aid == iARRAY || aid == iREFARRAY) {
                             int32_t sz = 0, asz = 0; cell adr = 0; uint8_t hd = 0;
@@ -1085,7 +1091,7 @@ int pch_restore_for_reparse(void *inpf_org_handle, int *out_fline)
             sym->usage = (short)usg; sym->flags = (char)fl;
             sym->compound = cmp; sym->tag = tg;
             sym->fnumber = fn; sym->lnumber = ln;
-            sym->is_inline_func = inl; sym->documentation = doc; doc = NULL;
+            sym->is_inline_func = inl; sym->strict_type = (char)st; sym->documentation = doc; doc = NULL;
             if (xkind == 1) sym->x.lib = get_const_by_index(&libname_tab, lidx);
             else { sym->x.tags.index = ti; sym->x.tags.field = tf; }
             if (dkind == 1) sym->dim.arglist = parsed_arglist;

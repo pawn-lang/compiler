@@ -114,6 +114,7 @@ SC_VDEFINE int sc_need_slice_rt = FALSE;
 SC_VDEFINE int sc_slice_rt_injected = FALSE;
 SC_VDEFINE int sc_last_expr_ident = 0;
 SC_VDEFINE int sc_last_expr_is_string = FALSE;
+SC_VDEFINE int sc_last_expr_strict_type = stNONE;
 
 SC_VDEFINE char sc_namespace[sNAMEMAX+1] = "";
 SC_VDEFINE int sc_namespace_depth = 0;
