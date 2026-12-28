@@ -1,0 +1,10 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+json_err.pwn(6) : error 094: type mismatch: expected "json", but found "int"
+json_err.pwn(7) : error 094: type mismatch: expected "json", but found "string"
+json_err.pwn(8) : error 094: type mismatch: expected "int", but found "json"
+json_err.pwn(9) : error 094: type mismatch: expected "string", but found "json"
+json_err.pwn(10) : error 094: type mismatch: expected "json", but found "int"
+"""
+}

@@ -100,6 +100,7 @@ SC_FUNC int strict_type_from_name(const char *name)
   if (strcmp(name, "float") == 0)  return stFLOAT;
   if (strcmp(name, "bool") == 0)   return stBOOL;
   if (strcmp(name, "string") == 0) return stSTRING;
+  if (strcmp(name, "json") == 0)   return stJSON;
   return stNONE;
 }
 
@@ -111,6 +112,7 @@ SC_FUNC const char *strict_type_name(int stype)
   case stFLOAT:  return "float";
   case stBOOL:   return "bool";
   case stSTRING: return "string";
+  case stJSON:   return "json";
   default:       return "any";
   }
 }
@@ -129,11 +131,40 @@ static void apply_strict_type(int stype, int *tag, int *is_string)
     *is_string = TRUE;
     sc_need_slice_rt = TRUE;
     break;
+  case stJSON:
+    *tag = 0;
+    sc_need_slice_rt = TRUE;
+    sc_need_json_rt = TRUE;
+    break;
   case stINT:
   case stANY:
   default:
     *tag = 0;
     break;
+  }
+}
+
+static void emit_json_unbox(int target_stype)
+{
+  const char *fn = NULL;
+  switch (target_stype) {
+  case stINT:    fn = "__json_to_int"; break;
+  case stFLOAT:  fn = "__json_to_float"; break;
+  case stBOOL:   fn = "__json_to_bool"; break;
+  case stSTRING: fn = "__json_to_str"; break;
+  default: return;
+  }
+  {
+    symbol *rtsym = findglb((char *)fn, sGLOBAL);
+    sc_need_slice_rt = TRUE;
+    sc_need_json_rt = TRUE;
+    pushreg(sPRI);
+    pushval(sizeof(cell));
+    if (rtsym != NULL && rtsym->ident == iFUNCTN) {
+      ffcall(rtsym, NULL, 1);
+      if (sc_status != statSKIP)
+        markusage(rtsym, uREAD);
+    }
   }
 }
 
@@ -734,6 +765,7 @@ int pc_compile(int argc, char *argv[])
   /* do the first pass through the file (or possibly two or more "first passes") */
   sc_parsenum=0;
   sc_need_slice_rt=FALSE;
+  sc_need_json_rt=FALSE;
   inpfmark=pc_getpossrc(inpf_org);
   do {
     if (cache_get_mode()==CACHE_MEM && !sc_listing)
@@ -1483,7 +1515,12 @@ static void parseoptions(int argc,char **argv,char *oname,char *ename,char *pnam
         }
         break;
       case 'w':
-        i=(int)strtol(option_value(ptr),(char **)&ptr,10);
+        if (*(ptr+1)=='\0' && arg+1<argc && isdigit((unsigned char)argv[arg+1][0])) {
+          ptr=argv[++arg];
+          i=(int)strtol(ptr,(char **)&ptr,10);
+        } else {
+          i=(int)strtol(option_value(ptr),(char **)&ptr,10);
+        }
         if (*ptr=='-')
           pc_enablewarning(i,0);
         else if (*ptr=='+')
@@ -2386,6 +2423,199 @@ static void declfuncvar(int fpublic,int fstatic,int fstock,int fconst)
   } /* if */
 }
 
+/* Helper to emit a dynamic string (data + 3-cell header) into litq for global JSON */
+static cell declglb_lit_str(const char *s)
+{
+  int slen = (int)strlen(s);
+  int data_idx, hdr_idx, i;
+  cell data_addr;
+  if (slen <= 0)
+    return 0;
+  data_idx = litidx;
+  for (i = 0; i < slen; i++)
+    litadd((cell)(unsigned char)s[i]);
+  litadd(0);
+  data_addr = (glb_declared + data_idx) * (cell)sizeof(cell);
+  hdr_idx = litidx;
+  litadd(data_addr);
+  litadd(slen);
+  litadd(slen);
+  return (glb_declared + hdr_idx) * (cell)sizeof(cell);
+}
+
+/* Recursively parse a compile-time JSON literal into litq (DATA segment) */
+static cell declglb_json_val(void)
+{
+  cell val;
+  char *str;
+  int tok = lex(&val, &str);
+
+  if (tok == '{') {
+    cell *kaddrs = NULL, *vaddrs = NULL;
+    int count = 0, cap = 0;
+    int keys_idx, vals_idx, node_idx, i;
+    cell keys_addr = 0, vals_addr = 0;
+    if (!matchtoken('}')) {
+      do {
+        cell kval, kaddr = 0, vaddr;
+        char *kstr;
+        int ktok;
+        if (matchtoken('}')) {
+          lexpush();
+          break;
+        }
+        ktok = lex(&kval, &kstr);
+        if (ktok == tSTRING) {
+          int start_lit = (int)kval;
+          int slen = litidx - start_lit - 1;
+          if (slen <= 0) {
+            litidx = start_lit;
+            kaddr = 0;
+          } else {
+            cell daddr = (glb_declared + start_lit) * (cell)sizeof(cell);
+            int hidx = litidx;
+            litadd(daddr);
+            litadd(slen);
+            litadd(slen);
+            kaddr = (glb_declared + hidx) * (cell)sizeof(cell);
+          }
+          needtoken(':');
+        } else if (ktok == tLABEL) {
+          kaddr = declglb_lit_str(kstr);
+        } else if (ktok == tSYMBOL) {
+          kaddr = declglb_lit_str(kstr);
+          needtoken(':');
+        } else {
+          error(29);
+        }
+        vaddr = declglb_json_val();
+        if (count >= cap) {
+          int ncap = (cap == 0) ? 8 : cap * 2;
+          kaddrs = (cell *)realloc(kaddrs, (size_t)ncap * sizeof(cell));
+          vaddrs = (cell *)realloc(vaddrs, (size_t)ncap * sizeof(cell));
+          if (kaddrs == NULL || vaddrs == NULL)
+            error(103);
+          cap = ncap;
+        }
+        kaddrs[count] = kaddr;
+        vaddrs[count] = vaddr;
+        count++;
+      } while (matchtoken(','));
+      needtoken('}');
+    }
+    if (count > 0) {
+      keys_idx = litidx;
+      for (i = 0; i < count; i++) litadd(kaddrs[i]);
+      keys_addr = (glb_declared + keys_idx) * (cell)sizeof(cell);
+      vals_idx = litidx;
+      for (i = 0; i < count; i++) litadd(vaddrs[i]);
+      vals_addr = (glb_declared + vals_idx) * (cell)sizeof(cell);
+    }
+    free(kaddrs);
+    free(vaddrs);
+    node_idx = litidx;
+    litadd(6);          /* JTYPE_OBJECT */
+    litadd(keys_addr);
+    litadd(vals_addr);
+    litadd(count);
+    litadd(count);
+    return (glb_declared + node_idx) * (cell)sizeof(cell);
+  }
+
+  if (tok == '[') {
+    cell *eaddrs = NULL;
+    int count = 0, cap = 0;
+    int elems_idx, node_idx, i;
+    cell elems_addr = 0;
+    if (!matchtoken(']')) {
+      do {
+        cell eaddr;
+        if (matchtoken(']')) {
+          lexpush();
+          break;
+        }
+        eaddr = declglb_json_val();
+        if (count >= cap) {
+          int ncap = (cap == 0) ? 8 : cap * 2;
+          eaddrs = (cell *)realloc(eaddrs, (size_t)ncap * sizeof(cell));
+          if (eaddrs == NULL)
+            error(103);
+          cap = ncap;
+        }
+        eaddrs[count++] = eaddr;
+      } while (matchtoken(','));
+      needtoken(']');
+    }
+    if (count > 0) {
+      elems_idx = litidx;
+      for (i = 0; i < count; i++) litadd(eaddrs[i]);
+      elems_addr = (glb_declared + elems_idx) * (cell)sizeof(cell);
+    }
+    free(eaddrs);
+    node_idx = litidx;
+    litadd(5);          /* JTYPE_ARRAY */
+    litadd(elems_addr);
+    litadd(count);
+    litadd(count);
+    return (glb_declared + node_idx) * (cell)sizeof(cell);
+  }
+
+  if (tok == tSTRING) {
+    int start_lit = (int)val;
+    int slen = litidx - start_lit - 1;
+    cell shdr = 0;
+    int node_idx;
+    if (slen <= 0) {
+      litidx = start_lit;
+    } else {
+      cell daddr = (glb_declared + start_lit) * (cell)sizeof(cell);
+      int hidx = litidx;
+      litadd(daddr);
+      litadd(slen);
+      litadd(slen);
+      shdr = (glb_declared + hidx) * (cell)sizeof(cell);
+    }
+    node_idx = litidx;
+    litadd(4);          /* JTYPE_STRING */
+    litadd(shdr);
+    litadd(0);
+    return (glb_declared + node_idx) * (cell)sizeof(cell);
+  }
+
+  if (tok == tSYMBOL && strcmp(str, "null") == 0) {
+    int node_idx = litidx;
+    litadd(0);          /* JTYPE_NULL */
+    litadd(0);
+    litadd(0);
+    return (glb_declared + node_idx) * (cell)sizeof(cell);
+  }
+
+  /* Number, negative number, float, bool, or constant expression */
+  {
+    cell cval = 0;
+    int ctag = 0;
+    int inf, node_idx;
+    lexpush();
+    constexpr(&cval, &ctag, NULL);
+    inf = infer_expr_strict_type(stNONE, ctag, iCONSTEXPR, FALSE);
+    node_idx = litidx;
+    if (inf == stFLOAT) {
+      litadd(3);        /* JTYPE_FLOAT */
+      litadd(cval);
+      litadd(0);
+    } else if (inf == stBOOL) {
+      litadd(1);        /* JTYPE_BOOL */
+      litadd(cval ? 1 : 0);
+      litadd(0);
+    } else {
+      litadd(2);        /* JTYPE_INT */
+      litadd(cval);
+      litadd(0);
+    }
+    return (glb_declared + node_idx) * (cell)sizeof(cell);
+  }
+}
+
 /*  declglb     - declare global symbols
  *
  *  Declare a static (global) variable. Global variables are stored in
@@ -2564,8 +2794,21 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
         stype=stANY;
       if (is_string && stype==stNONE)
         stype=stSTRING;
-      if (ident==iVARIABLE && (is_string || (stype==stANY && tag==0 && !is_slice)) && matchtoken('=')) {
-        if (matchtoken(tSTRING)) {
+      if (ident==iVARIABLE && (is_string || stype==stJSON || (stype==stANY && tag==0 && !is_slice)) && matchtoken('=')) {
+        cell peekval;
+        char *peekstr;
+        int peektok=lex(&peekval,&peekstr);
+        if ((stype==stJSON || stype==stANY) && (peektok=='{' || peektok=='[' || (stype==stJSON && peektok==tSYMBOL && strcmp(peekstr,"null")==0))) {
+          cell root_addr;
+          lexpush();
+          sc_need_slice_rt=TRUE;
+          sc_need_json_rt=TRUE;
+          root_addr=declglb_json_val();
+          glb_str_var_offset=litidx;
+          litadd(root_addr);
+          size=litidx;
+          handled_glb_str=TRUE;
+        } else if ((is_string || stype==stANY) && peektok==tSTRING) {
           int slen=litidx-1;
           sc_need_slice_rt=TRUE;
           if (slen<=0) {
@@ -2583,8 +2826,15 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
             size=litidx;
           } /* if */
           handled_glb_str=TRUE;
+        } else if (stype==stJSON && peektok==tSTRING) {
+          error(94,"json","string");
+          litidx=0;
+          litadd(0);
+          size=1;
+          handled_glb_str=TRUE;
         } else {
           int ctag=0;
+          lexpush();
           init(ident,&ctag,NULL);
           if (stype>=stINT)
             check_strict_type(stype,stNONE,ctag,iCONSTEXPR,FALSE);
@@ -2911,7 +3161,9 @@ static int declloc(int fstatic)
           sym->usage &= ~uDEFINE;   /* temporarily mark the variable as undefined to prevent
                                      * possible self-assignment through its initialization expression */
           doexpr(FALSE,FALSE,allow_arr,FALSE,&ctag,NULL,TRUE);
-          if (stype>=stINT) {
+          if (sc_last_expr_is_json_elem && stype>=stINT && stype<=stSTRING) {
+            emit_json_unbox(stype);
+          } else if (stype>=stINT) {
             check_strict_type(stype,sc_last_expr_strict_type,ctag,sc_last_expr_ident,sc_last_expr_is_string);
           }
           if ((is_string || stype==stANY) && !sc_last_expr_is_string
@@ -3396,11 +3648,16 @@ static cell init(int ident,int *tag,int *errorfound)
       litidx=1;         /* reset literal queue */
     } /* if */
     *tag=0;
-  } else if (constexpr(&i,tag,NULL)){
-    litadd(i);          /* store expression result in literal table */
   } else {
-    if (errorfound!=NULL)
-      *errorfound=TRUE;
+    int startlit = litidx;
+    if (constexpr(&i,tag,NULL)){
+      litidx = startlit;
+      litadd(i);          /* store expression result in literal table */
+    } else {
+      litidx = startlit;
+      if (errorfound!=NULL)
+        *errorfound=TRUE;
+    } /* if */
   } /* if */
   return i;
 }
@@ -8720,13 +8977,15 @@ static void doreturn(void)
     } /* if */
     rettype|=uRETVALUE;                 /* function returns a value */
     /* check tagname with function tagname */
-    if (curfunc->strict_type>=stINT) {
+    if (sc_last_expr_is_json_elem && curfunc->strict_type>=stINT && curfunc->strict_type<=stSTRING) {
+      emit_json_unbox(curfunc->strict_type);
+    } else if (curfunc->strict_type>=stINT) {
       check_strict_type(curfunc->strict_type,sc_last_expr_strict_type,tag,ident,sc_last_expr_is_string);
     } else if (curfunc->strict_type==stNONE) {
       check_tagmismatch(curfunc->tag,tag,TRUE,-1);
     }
-    if (((curfunc->flags & flagSTRING)!=0 || curfunc->strict_type==stANY) && !sc_last_expr_is_string
-        && (ident==iARRAY || ident==iREFARRAY)) {
+    if ((((curfunc->flags & flagSTRING)!=0) || (curfunc->strict_type==stANY && sym==NULL))
+        && !sc_last_expr_is_string && (ident==iARRAY || ident==iREFARRAY)) {
       symbol *rtsym=findglb("__str_from_cstr",sGLOBAL);
       sc_need_slice_rt=TRUE;
       pushreg(sPRI);

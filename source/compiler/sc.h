@@ -192,6 +192,7 @@ typedef struct s_symbol {
 #define stFLOAT   3   /* strict float (tag Float) */
 #define stBOOL    4   /* strict boolean (tag bool) */
 #define stSTRING  5   /* strict dynamic string (flagSTRING) */
+#define stJSON    6   /* strict JSON value (object/array/scalar node handle) */
 
 
 /*  Possible entries for "ident". These are used in the "symbol", "value"
@@ -297,7 +298,8 @@ typedef struct s_value {
   cell *arrayidx;       /* last used array indices, for checking self assignment */
   char is_slice;        /* TRUE if expression is a Go-style slice */
   char is_string;       /* TRUE if expression is a dynamic string */
-  char strict_type;     /* strict type of expression (stNONE..stSTRING) */
+  char strict_type;     /* strict type of expression (stNONE..stJSON) */
+  char is_json_elem;    /* TRUE if expression is a JSON element access (auto-unboxable) */
 } value;
 
 /*  "while" statement queue (also used for "for" and "do - while" loops) */
@@ -1003,10 +1005,12 @@ SC_VDECL jmp_buf errbuf;      /* target of longjmp() on a fatal error */
 SC_VDECL int emit_flags;
 SC_VDECL int emit_stgbuf_idx;
 SC_VDECL int sc_need_slice_rt;
+SC_VDECL int sc_need_json_rt;
 SC_VDECL int sc_slice_rt_injected;
 SC_VDECL int sc_last_expr_ident;
 SC_VDECL int sc_last_expr_is_string;
 SC_VDECL int sc_last_expr_strict_type;
+SC_VDECL int sc_last_expr_is_json_elem;
 SC_FUNC int strict_type_from_name(const char *name);
 SC_FUNC const char *strict_type_name(int stype);
 SC_FUNC int infer_expr_strict_type(int expr_stype, int expr_tag, int expr_ident, int expr_is_string);
