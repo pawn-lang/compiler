@@ -1,0 +1,20 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+strict_types_err.pwn(3) : error 094: type mismatch: expected "int", but found "string"
+strict_types_err.pwn(4) : error 094: type mismatch: expected "float", but found "int"
+strict_types_err.pwn(15) : error 094: type mismatch: expected "int", but found "string"
+strict_types_err.pwn(19) : error 094: type mismatch: expected "int", but found "string"
+strict_types_err.pwn(20) : error 094: type mismatch: expected "int", but found "float"
+strict_types_err.pwn(21) : error 094: type mismatch: expected "int", but found "bool"
+strict_types_err.pwn(22) : error 094: type mismatch: expected "float", but found "int"
+strict_types_err.pwn(23) : error 094: type mismatch: expected "bool", but found "int"
+strict_types_err.pwn(24) : error 094: type mismatch: expected "string", but found "int"
+strict_types_err.pwn(26) : error 094: type mismatch: expected "int", but found "string"
+strict_types_err.pwn(27) : error 094: type mismatch: expected "string", but found "int"
+strict_types_err.pwn(29) : error 094: type mismatch: expected "int", but found "string"
+strict_types_err.pwn(30) : error 094: type mismatch: expected "int", but found "float"
+strict_types_err.pwn(31) : error 094: type mismatch: expected "string", but found "int"
+strict_types_err.pwn(34) : error 094: type mismatch: expected "string", but found "int"
+"""
+}
