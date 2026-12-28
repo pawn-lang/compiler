@@ -128,6 +128,7 @@ static int constant(value *lval);
 static char lastsymbol[sNAMEMAX+1]; /* name of last function/variable */
 static int bitwise_opercount;   /* count of bitwise operators in an expression */
 static int decl_heap=0;
+static int sc_method_has_this=FALSE;
 
 /* Function addresses of binary operators for signed operations */
 static void (*op1[17])(void) = {
@@ -877,6 +878,7 @@ SC_FUNC int expression(cell *val,int *tag,symbol **symptr,int chkfuncresult)
   sc_last_expr_is_string=lval.is_string;
   sc_last_expr_strict_type=lval.strict_type;
   sc_last_expr_is_json_elem=lval.is_json_elem;
+  sc_last_expr_class_id=lval.class_id;
   return lval.ident;
 }
 
@@ -1064,15 +1066,17 @@ static int hier14(value *lval1)
   if (!lvalue)
     return error(22);                   /* must be lvalue */
   /* may not change "constant" parameters */
-  assert(lval1->sym!=NULL);
-  if ((lval1->sym->usage & uCONST)!=0)
+  if (lval1->sym!=NULL && (lval1->sym->usage & uCONST)!=0)
     return error(22);           /* assignment to const argument */
   sc_allowproccall=FALSE;       /* may no longer use "procedure call" syntax */
 
   lval3=*lval1;         /* save symbol to enable storage of expresion result */
   lval1->arrayidx=org_arrayidx; /* restore array index pointer */
   if (lval1->is_string && (oper==NULL || oper==ob_add)) {
+    int save_addr = (lval1->ident==iARRAYCELL || lval1->ident==iARRAYCHAR);
     sc_need_slice_rt=TRUE;
+    if (save_addr)
+      pushreg(sPRI);
     if (oper==ob_add) {
       rvalue(lval1);
       pushreg(sPRI);
@@ -1094,6 +1098,8 @@ static int hier14(value *lval1)
         } /* if */
       }
     } /* if */
+    if (save_addr)
+      popreg(sALT);
     store(&lval3);
     clear_value(lval1);
     lval1->ident=iEXPRESSION;
@@ -1248,7 +1254,7 @@ static int hier14(value *lval1)
       if (lval2.is_json_elem && lval3.strict_type<=stSTRING) {
         emit_json_unbox_sc3(lval3.strict_type);
       } else {
-        check_strict_type(lval3.strict_type,lval2.strict_type,lval2.tag,lval2.ident,lval2.is_string);
+        check_strict_type_ex(lval3.strict_type,lval3.class_id,lval2.strict_type,lval2.class_id,lval2.tag,lval2.ident,lval2.is_string);
       }
     } else if (lval2.ident==iARRAY || lval2.ident==iREFARRAY) {
       error(6);         /* must be assigned to an array */
@@ -1878,12 +1884,116 @@ static int hier1(value *lval1)
   symbol dummysymbol,*cursym;   /* for changing the index tags in case of enumerated pseudo-arrays */
 
   lvalue=primary(lval1);
-  symtok=(lval1->strict_type==stJSON) ? 0 : tokeninfo(&val,&st);   /* get token read by primary() */
+  symtok=(lval1->strict_type==stJSON || lval1->strict_type==stCLASS) ? 0 : tokeninfo(&val,&st);   /* get token read by primary() */
   cursym=lval1->sym;
 restart:
   sym=cursym;
-  if (matchtoken('[') || matchtoken('{') || matchtoken('(')) {
+  if (matchtoken('[') || matchtoken('{') || matchtoken('(') || matchtoken('.')) {
     tok=tokeninfo(&val,&st);    /* get token read by matchtoken() */
+    if (tok=='.') {
+      char mname[sNAMEMAX+1];
+      if (!needtoken(tSYMBOL))
+        return FALSE;
+      tokeninfo(&val,&st);
+      assert(strlen(st)<=sNAMEMAX);
+      strcpy(mname,st);
+      if (lval1->strict_type==stJSON) {
+        int kidx=litidx;
+        const char *p=mname;
+        cell key_lit_addr;
+        sc_need_slice_rt=TRUE;
+        sc_need_json_rt=TRUE;
+        while (*p)
+          litadd((cell)(unsigned char)*p++);
+        litadd(0);
+        key_lit_addr=(kidx+glb_declared)*(cell)sizeof(cell);
+        if (lvalue)
+          rvalue(lval1);
+        pushreg(sPRI);          /* push json object handle */
+        ldconst(key_lit_addr,sPRI);
+        if (matchtoken('=')) {
+          value vrhs={0};
+          pushreg(sPRI);        /* push key cstr */
+          if (hier14(&vrhs))
+            rvalue(&vrhs);
+          emit_json_wrap(&vrhs);
+          pushreg(sPRI);        /* push val node */
+          call_slice_rt("__json_obj_set_cstr",3);
+          clear_value(lval1);
+          lval1->ident=iEXPRESSION;
+          lval1->strict_type=stJSON;
+          lval1->is_json_elem=TRUE;
+          pc_sideeffect=TRUE;
+          return FALSE;
+        } else {
+          pushreg(sPRI);        /* push key cstr */
+          call_slice_rt("__json_obj_get_cstr",2);
+          clear_value(lval1);
+          lval1->ident=iEXPRESSION;
+          lval1->strict_type=stJSON;
+          lval1->is_json_elem=TRUE;
+          lvalue=FALSE;
+          cursym=NULL;
+          goto restart;
+        }
+      } else if (lval1->strict_type==stCLASS) {
+        class_info_t *cls=oop_find_class_by_id(lval1->class_id);
+        if (cls==NULL) {
+          error(29);
+          return FALSE;
+        }
+        sc_need_slice_rt=TRUE;
+        if (matchtoken('(')) {
+          /* Method call: obj.Method(args...) */
+          class_method_t *m=oop_find_method(cls,mname);
+          symbol *msym;
+          if (m==NULL) {
+            error(17,mname);
+            return FALSE;
+          }
+          if (m->is_private && sc_cur_class_id!=m->owner_class_id)
+            error(95,mname,cls->name);
+          msym=findglb(m->mangled,sGLOBAL);
+          if (msym==NULL) {
+            error(17,mname);
+            return FALSE;
+          }
+          if (lvalue)
+            rvalue(lval1);
+          pushreg(sPRI);
+          call_slice_rt("__oop_push_this",1);
+          sc_method_has_this=TRUE;
+          callfunction(msym,lval1,TRUE);
+          lvalue=FALSE;
+          cursym=NULL;
+          goto restart;
+        } else {
+          /* Field access: obj.field (lvalue iARRAYCELL at obj + offset*sizeof(cell)) */
+          class_field_t *f=oop_find_field(cls,mname);
+          if (f==NULL) {
+            error(17,mname);
+            return FALSE;
+          }
+          if (f->is_private && sc_cur_class_id!=f->owner_class_id)
+            error(95,mname,cls->name);
+          if (lvalue)
+            rvalue(lval1);
+          addconst((cell)f->offset*(cell)sizeof(cell));
+          clear_value(lval1);
+          lval1->ident=iARRAYCELL;
+          lval1->tag=f->tag;
+          lval1->is_string=f->is_string;
+          lval1->strict_type=f->strict_type;
+          lval1->class_id=f->field_class_id;
+          lval1->sym=cursym;
+          lvalue=TRUE;
+          goto restart;
+        }
+      } else {
+        error(29);
+        return FALSE;
+      }
+    } /* if (tok=='.') */
     if ((lval1->is_slice || lval1->is_string) && tok=='[') {
       int elem_tag = lval1->tag;
       int was_string = lval1->is_string;
@@ -2261,6 +2371,7 @@ static int primary(value *lval)
       lval->is_slice=(char)((sym->flags & flagSLICE)!=0);
       lval->is_string=(char)((sym->flags & flagSTRING)!=0);
       lval->strict_type=sym->strict_type;
+      lval->class_id=sym->class_id;
       if (sym->ident==iARRAY || sym->ident==iREFARRAY) {
         address(sym,sPRI);  /* get starting address in primary register */
         return FALSE;       /* return 0 for array (not lvalue) */
@@ -2286,6 +2397,7 @@ static int primary(value *lval)
         lval->is_slice=(char)((sym->flags & flagSLICE)!=0);
         lval->is_string=(char)((sym->flags & flagSTRING)!=0);
         lval->strict_type=sym->strict_type;
+        lval->class_id=sym->class_id;
         if (sym->ident==iARRAY || sym->ident==iREFARRAY) {
           address(sym,sPRI);    /* get starting address in primary register */
           return FALSE;         /* return 0 for array (not lvalue) */
@@ -2374,6 +2486,34 @@ static int primary(value *lval)
         lval->tag=vs.tag;
         lval->is_slice=TRUE;
         return FALSE;
+      } /* if */
+      if (strcmp(st,"super")==0 && matchtoken('(')) {
+        class_info_t *cur_cls=oop_find_class_by_id(sc_cur_class_id);
+        class_info_t *pcls=(cur_cls!=NULL) ? oop_find_class_by_id(cur_cls->parent_id) : NULL;
+        symbol *thissym=findloc("this");
+        if (pcls==NULL || !pcls->has_constructor || thissym==NULL) {
+          error(29);
+          return FALSE;
+        }
+        {
+          symbol *csym=findglb(pcls->ctor_mangled,sGLOBAL);
+          if (csym==NULL) {
+            error(17,pcls->ctor_mangled);
+            return FALSE;
+          }
+          sc_need_slice_rt=TRUE;
+          {
+            value tv={0};
+            tv.sym=thissym;
+            tv.ident=iVARIABLE;
+            rvalue(&tv);
+          }
+          pushreg(sPRI);
+          call_slice_rt("__oop_push_this",1);
+          sc_method_has_this=TRUE;
+          callfunction(csym,lval,TRUE);
+          return FALSE;
+        }
       } /* if */
       if (strcmp(st,"null")==0) {
         sc_need_slice_rt=TRUE;
@@ -2538,6 +2678,78 @@ static int primary(value *lval)
     lval->tag=sym->tag;
     return FALSE;       /* return 0 for function (not an lvalue) */
   } /* if */
+  if (tok==tNEW) {
+    /* OOP instantiation: new ClassName(args...) */
+    class_info_t *cls;
+    int fi;
+    if (!needtoken(tSYMBOL))
+      return FALSE;
+    tokeninfo(&val,&st);
+    cls=oop_find_class(st);
+    if (cls==NULL) {
+      error(17,st);
+      return FALSE;
+    }
+    sc_need_slice_rt=TRUE;
+    /* __oop_alloc(cells, class_id) -> push class_id, then cells */
+    ldconst((cell)cls->id,sPRI);
+    pushreg(sPRI);
+    ldconst((cell)(1+cls->num_fields),sPRI);
+    pushreg(sPRI);
+    call_slice_rt("__oop_alloc",2); /* obj handle in PRI */
+    /* Initialize fields that have default values */
+    for (fi=0; fi<cls->num_fields; fi++) {
+      class_field_t *f=&cls->fields[fi];
+      if (f->has_default==1) {
+        pushreg(sPRI);          /* obj (3rd arg of __oop_set) */
+        ldconst((cell)f->offset,sPRI);
+        pushreg(sPRI);          /* offset (2nd arg) */
+        ldconst(f->def_val,sPRI);
+        pushreg(sPRI);          /* val (1st arg) */
+        call_slice_rt("__oop_set",3); /* returns obj in PRI */
+      } else if (f->has_default==2 && f->def_str!=NULL) {
+        int sidx=litidx;
+        const char *p=f->def_str;
+        cell saddr;
+        while (*p)
+          litadd((cell)(unsigned char)*p++);
+        litadd(0);
+        saddr=(sidx+glb_declared)*(cell)sizeof(cell);
+        pushreg(sPRI);          /* obj */
+        ldconst((cell)f->offset,sPRI);
+        pushreg(sPRI);          /* offset */
+        ldconst(saddr,sPRI);
+        pushreg(sPRI);
+        call_slice_rt("__str_from_cstr",1);
+        pushreg(sPRI);          /* val */
+        call_slice_rt("__oop_set",3); /* returns obj in PRI */
+      }
+    }
+    /* Call constructor if present */
+    if (matchtoken('(')) {
+      if (cls->has_constructor) {
+        symbol *csym=findglb(cls->ctor_mangled,sGLOBAL);
+        if (csym!=NULL) {
+          pushreg(sPRI);
+          call_slice_rt("__oop_push_this",1); /* save obj for return */
+          pushreg(sPRI);
+          call_slice_rt("__oop_push_this",1); /* pass obj as 'this' to ctor */
+          sc_method_has_this=TRUE;
+          callfunction(csym,lval,TRUE);
+          call_slice_rt("__oop_pop_this",0);  /* restore obj into PRI */
+        } else {
+          needtoken(')');
+        }
+      } else {
+        needtoken(')');
+      }
+    }
+    clear_value(lval);
+    lval->ident=iEXPRESSION;
+    lval->strict_type=stCLASS;
+    lval->class_id=cls->id;
+    return FALSE;
+  } /* if (tok==tNEW) */
   if (tok=='[') {
     if (matchtoken(']')) {
       if (matchtoken('{')) {
@@ -2711,6 +2923,7 @@ static void clear_value(value *lval)
   lval->is_string=FALSE;
   lval->strict_type=stNONE;
   lval->is_json_elem=FALSE;
+  lval->class_id=0;
   /* do not clear lval->arrayidx, it is preset in hier14() */
   /* do not clear lval->cmptag */
 }
@@ -2834,6 +3047,7 @@ static int nesting=0;
     lval_result->is_slice=(char)((sym->flags & flagSLICE)!=0);
     lval_result->is_string=(char)((sym->flags & flagSTRING)!=0);
     lval_result->strict_type=sym->strict_type;
+    lval_result->class_id=sym->class_id;
   } /* if */
   locheap=decl_heap;
 
@@ -2874,8 +3088,17 @@ static int nesting=0;
       nest_stkusage++;
     }
   }
+  int has_this=FALSE;
   stgmark(sSTARTREORDER);
   memset(arglist,ARG_UNHANDLED,sizeof arglist);
+  if (sc_method_has_this) {
+    has_this=TRUE;
+    sc_method_has_this=FALSE;
+    stgmark((char)(sEXPRSTART+0)); /* mark the hidden 'this' argument */
+    arglist[0]=ARG_DONE;
+    argidx=1;
+    nargs=1;
+  }
   if (matchparanthesis) {
     /* Opening brace was already parsed, if closing brace follows, this
      * call passes no parameters.
@@ -3018,7 +3241,7 @@ static int nesting=0;
               && !lval.is_string
               && (lval.ident==iARRAY || lval.ident==iREFARRAY))
           {
-            if (!(sym->name[0]=='_' && sym->name[1]=='_')) {
+            if (!(sym->name[0]=='_' && sym->name[1]=='_') || strchr(sym->name,'$')!=NULL) {
               sc_need_slice_rt=TRUE;
               pushreg(sPRI);
               call_slice_rt("__str_from_cstr",1);
@@ -3031,7 +3254,7 @@ static int nesting=0;
             if (lval.is_json_elem && arg[argidx].strict_type<=stSTRING)
               emit_json_unbox_sc3(arg[argidx].strict_type);
             else
-              check_strict_type(arg[argidx].strict_type,lval.strict_type,lval.tag,lval.ident,lval.is_string);
+              check_strict_type_ex(arg[argidx].strict_type,arg[argidx].class_id,lval.strict_type,lval.class_id,lval.tag,lval.ident,lval.is_string);
           } else {
             if (lval.ident==iLABEL || lval.ident==iFUNCTN || lval.ident==iREFFUNC
                 || lval.ident==iARRAY || lval.ident==iREFARRAY)
@@ -3297,6 +3520,11 @@ static int nesting=0;
     arglist[argidx]=ARG_DONE;
   } /* for */
   stgmark(sENDREORDER);         /* mark end of reversed evaluation */
+  if (has_this) {
+    call_slice_rt("__oop_pop_this",0);
+    pushreg(sPRI);
+    nest_stkusage++;
+  }
   if (sym->is_inline_func) {
     capture_item_t *item;
     capture_item_t *cap_list = sym->mangled_sym ? sym->mangled_sym->capture_list : sym->capture_list;

@@ -108,7 +108,8 @@ typedef struct s_arginfo {  /* function argument info */
   int defvalue_tag;     /* tag of the default value */
   char is_slice;        /* TRUE if this argument is a Go-style slice */
   char is_string;       /* TRUE if this argument is a dynamic string */
-  char strict_type;     /* stNONE, stANY, stINT, stFLOAT, stBOOL, stSTRING */
+  char strict_type;     /* stNONE, stANY, stINT, stFLOAT, stBOOL, stSTRING, stJSON, stCLASS */
+  int  class_id;        /* class ID when strict_type == stCLASS */
 } arginfo;
 
 /*  Equate table, tagname table, library table */
@@ -182,7 +183,8 @@ typedef struct s_symbol {
   capture_item_t *capture_list; /* captured variables from parent function */
   struct s_symbol *mangled_sym; /* for local inline function: pointer to global static func */
   short is_inline_func;         /* TRUE if this is an __inline nested function */
-  char strict_type;             /* stNONE, stANY, stINT, stFLOAT, stBOOL, stSTRING */
+  char strict_type;             /* stNONE, stANY, stINT, stFLOAT, stBOOL, stSTRING, stJSON, stCLASS */
+  int  class_id;                /* class ID when strict_type == stCLASS */
 } symbol;
 
 /* Strict type annotations */
@@ -193,6 +195,47 @@ typedef struct s_symbol {
 #define stBOOL    4   /* strict boolean (tag bool) */
 #define stSTRING  5   /* strict dynamic string (flagSTRING) */
 #define stJSON    6   /* strict JSON value (object/array/scalar node handle) */
+#define stCLASS   7   /* strict OOP class instance handle */
+
+/* OOP Class Metadata */
+#define sMAX_CLASSES       128
+#define sMAX_CLASS_FIELDS   64
+#define sMAX_CLASS_METHODS  64
+
+typedef struct s_class_field {
+  char name[sNAMEMAX+1];
+  int  offset;          /* 1-based cell offset from object base (slot 0 = class_id) */
+  int  tag;             /* Pawn tag (0, Float, bool) */
+  char strict_type;     /* stANY..stCLASS */
+  char is_string;       /* TRUE if dynamic string */
+  char is_private;      /* TRUE if private */
+  int  owner_class_id;  /* class that declared this field */
+  int  field_class_id;  /* class ID if strict_type == stCLASS */
+  int  has_default;     /* 1 = const cell, 2 = string literal */
+  cell def_val;         /* default cell value */
+  char *def_str;        /* default string literal */
+} class_field_t;
+
+typedef struct s_class_method {
+  char name[sNAMEMAX+1];
+  char mangled[sNAMEMAX+1];
+  int  owner_class_id;
+  char is_private;
+} class_method_t;
+
+typedef struct s_class_info {
+  int  id;                    /* 1-based class ID */
+  char name[sNAMEMAX+1];
+  int  parent_id;             /* 0 if no parent */
+  int  num_fields;
+  class_field_t fields[sMAX_CLASS_FIELDS];
+  int  num_methods;
+  class_method_t methods[sMAX_CLASS_METHODS];
+  int  has_constructor;
+  char ctor_mangled[sNAMEMAX+1];
+  int  has_destructor;
+  char dtor_mangled[sNAMEMAX+1];
+} class_info_t;
 
 
 /*  Possible entries for "ident". These are used in the "symbol", "value"
@@ -298,8 +341,9 @@ typedef struct s_value {
   cell *arrayidx;       /* last used array indices, for checking self assignment */
   char is_slice;        /* TRUE if expression is a Go-style slice */
   char is_string;       /* TRUE if expression is a dynamic string */
-  char strict_type;     /* strict type of expression (stNONE..stJSON) */
+  char strict_type;     /* strict type of expression (stNONE..stCLASS) */
   char is_json_elem;    /* TRUE if expression is a JSON element access (auto-unboxable) */
+  int  class_id;        /* class ID when strict_type == stCLASS */
 } value;
 
 /*  "while" statement queue (also used for "for" and "do - while" loops) */
@@ -1011,10 +1055,18 @@ SC_VDECL int sc_last_expr_ident;
 SC_VDECL int sc_last_expr_is_string;
 SC_VDECL int sc_last_expr_strict_type;
 SC_VDECL int sc_last_expr_is_json_elem;
+SC_VDECL int sc_last_expr_class_id;
+SC_VDECL int sc_cur_class_id;
 SC_FUNC int strict_type_from_name(const char *name);
 SC_FUNC const char *strict_type_name(int stype);
 SC_FUNC int infer_expr_strict_type(int expr_stype, int expr_tag, int expr_ident, int expr_is_string);
 SC_FUNC int check_strict_type(int formal_stype, int actual_stype, int actual_tag, int actual_ident, int actual_is_string);
+SC_FUNC int check_strict_type_ex(int formal_stype, int formal_cls, int actual_stype, int actual_cls, int actual_tag, int actual_ident, int actual_is_string);
+SC_FUNC class_info_t *oop_find_class(const char *name);
+SC_FUNC class_info_t *oop_find_class_by_id(int id);
+SC_FUNC class_field_t *oop_find_field(class_info_t *cls, const char *name);
+SC_FUNC class_method_t *oop_find_method(class_info_t *cls, const char *name);
+SC_FUNC int oop_is_subclass(int child_id, int parent_id);
 SC_FUNC int plunge_slice_runtime(void);
 SC_FUNC int is_slice_runtime_file(void *f);
 SC_FUNC char *read_slice_runtime_line(unsigned char *line, int num);

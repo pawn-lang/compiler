@@ -1,0 +1,10 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+oop_err.pwn(20) : error 095: cannot access private member "balance" of class "Account"
+oop_err.pwn(21) : error 095: cannot access private member "SecretReset" of class "Account"
+oop_err.pwn(22) : error 094: type mismatch: expected "Car", but found "Account"
+oop_err.pwn(23) : error 094: type mismatch: expected "int", but found "Account"
+oop_err.pwn(24) : error 094: type mismatch: expected "string", but found "int"
+"""
+}
