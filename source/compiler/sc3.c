@@ -3142,6 +3142,124 @@ enum {
   ARG_DONE,
 };
 
+static int fmt_lit_get_byte(int lit_start, int is_packed, int idx)
+{
+  if (!is_packed)
+    return (int)(litq[lit_start + idx] & 0xFF);
+  {
+    int ci = idx / (int)sizeof(cell);
+    int bi = ((int)sizeof(cell) - 1) - (idx % (int)sizeof(cell));
+    return (int)(((ucell)litq[lit_start + ci] >> (bi * 8)) & 0xFF);
+  }
+}
+
+static void fmt_lit_set_byte(int lit_start, int is_packed, int idx, unsigned char ch)
+{
+  if (!is_packed) {
+    litq[lit_start + idx] = (cell)ch;
+  } else {
+    int ci = idx / (int)sizeof(cell);
+    int bi = ((int)sizeof(cell) - 1) - (idx % (int)sizeof(cell));
+    ucell mask = ~((ucell)0xFF << (bi * 8));
+    litq[lit_start + ci] = (cell)(((ucell)litq[lit_start + ci] & mask) | ((ucell)ch << (bi * 8)));
+  }
+}
+
+/* Scan a format string literal in litq[], record specifier characters in specs[],
+ * and rewrite any %[flags][width][.prec]j specifier in-place to 's' so standard
+ * SA-MP / AMX printf() and format() natively print the stringified JSON.
+ */
+static int scan_and_rewrite_json_fmt(int lit_start, int lit_len, char *specs, int max_specs)
+{
+  int is_packed, max_chars, i = 0, count = 0;
+  if (lit_start < 0 || lit_len <= 0 || lit_start + lit_len > litidx)
+    return 0;
+  is_packed = ((ucell)litq[lit_start] > UCHAR_MAX);
+  max_chars = is_packed ? (lit_len * (int)sizeof(cell)) : lit_len;
+  while (i < max_chars) {
+    int ch = fmt_lit_get_byte(lit_start, is_packed, i);
+    if (ch == 0)
+      break;
+    if (ch != '%') {
+      i++;
+      continue;
+    }
+    i++;
+    if (i >= max_chars)
+      break;
+    ch = fmt_lit_get_byte(lit_start, is_packed, i);
+    if (ch == 0)
+      break;
+    if (ch == '%') {
+      i++;
+      continue;
+    }
+    while (i < max_chars && (ch == '-' || ch == '+' || ch == ' ' || ch == '#' || ch == '0')) {
+      i++;
+      ch = (i < max_chars) ? fmt_lit_get_byte(lit_start, is_packed, i) : 0;
+    }
+    if (ch == '*') {
+      if (count < max_specs)
+        specs[count++] = '*';
+      i++;
+      ch = (i < max_chars) ? fmt_lit_get_byte(lit_start, is_packed, i) : 0;
+    } else {
+      while (i < max_chars && ch >= '0' && ch <= '9') {
+        i++;
+        ch = (i < max_chars) ? fmt_lit_get_byte(lit_start, is_packed, i) : 0;
+      }
+    }
+    if (ch == '.') {
+      i++;
+      ch = (i < max_chars) ? fmt_lit_get_byte(lit_start, is_packed, i) : 0;
+      if (ch == '*') {
+        if (count < max_specs)
+          specs[count++] = '*';
+        i++;
+        ch = (i < max_chars) ? fmt_lit_get_byte(lit_start, is_packed, i) : 0;
+      } else {
+        while (i < max_chars && ch >= '0' && ch <= '9') {
+          i++;
+          ch = (i < max_chars) ? fmt_lit_get_byte(lit_start, is_packed, i) : 0;
+        }
+      }
+    }
+    if (ch == 0)
+      break;
+    if (ch == 'j')
+      fmt_lit_set_byte(lit_start, is_packed, i, 's');
+    if (count < max_specs)
+      specs[count++] = (char)ch;
+    i++;
+  }
+  return count;
+}
+
+/* Scan a SA-MP CallLocalFunction/CallRemoteFunction/SetTimerEx specifier string
+ * literal (unprefixed characters like "isj", "dj", "aij") in litq[], record
+ * specifier characters in specs[], and rewrite 'j' in-place to repl_char
+ * ('i' for same-AMX live JSON handles, 's' for cross-AMX serialized JSON).
+ */
+static int scan_and_rewrite_call_fmt(int lit_start, int lit_len, char *specs, int max_specs, unsigned char repl_char)
+{
+  int is_packed, max_chars, i = 0, count = 0;
+  if (lit_start < 0 || lit_len <= 0 || lit_start + lit_len > litidx)
+    return 0;
+  is_packed = ((ucell)litq[lit_start] > UCHAR_MAX);
+  max_chars = is_packed ? (lit_len * (int)sizeof(cell)) : lit_len;
+  while (i < max_chars) {
+    int ch = fmt_lit_get_byte(lit_start, is_packed, i);
+    if (ch == 0)
+      break;
+    if (ch == 'j')
+      fmt_lit_set_byte(lit_start, is_packed, i, repl_char);
+    if (count < max_specs)
+      specs[count++] = (char)ch;
+    i++;
+  }
+  return count;
+}
+
 /*  callfunction
  *
  *  Generates code to call a function. This routine handles default arguments
@@ -3158,6 +3276,13 @@ static int nesting=0;
   int nargs=0;      /* number of arguments */
   int heapalloc=0;
   int namedparams=FALSE;
+  int has_varargs=FALSE;
+  int is_local_call_fmt=(strcmp(sym->name,"CallLocalFunction")==0 ||
+                         strcmp(sym->name,"SetTimerEx")==0);
+  int is_remote_call_fmt=(strcmp(sym->name,"CallRemoteFunction")==0);
+  char fmt_specs[64];
+  int fmt_spec_count=0;
+  int vararg_idx=0;
   value lval = {0};
   arginfo *arg;
   char arglist[sMAXARGS];
@@ -3226,6 +3351,15 @@ static int nesting=0;
   /* run through the arguments */
   arg=sym->dim.arglist;
   assert(arg!=NULL);
+  {
+    int va_i;
+    for (va_i=0; arg[va_i].ident!=0; va_i++) {
+      if (arg[va_i].ident==iVARARGS) {
+        has_varargs=TRUE;
+        break;
+      }
+    }
+  }
   if (sym->is_inline_func) {
     capture_item_t *item;
     capture_item_t *cap_list = sym->mangled_sym ? sym->mangled_sym->capture_list : sym->capture_list;
@@ -3326,6 +3460,19 @@ static int nesting=0;
         if (arg[argidx].ident!=0 && arg[argidx].numtags==1)
           lval.cmptag=arg[argidx].tags[0];  /* set the expected tag, if any */
         lvalue=hier14(&lval);
+        if (has_varargs && arg[argidx].ident==iREFARRAY && arg[argidx+1].ident==iVARARGS &&
+            lval.ident==iARRAY && lval.sym==NULL && lval.constval<0 && !lval.is_string) {
+          if (is_local_call_fmt) {
+            fmt_spec_count=scan_and_rewrite_call_fmt(litidx+(int)lval.constval,(int)(-lval.constval),
+                                                     fmt_specs,(int)sizeof(fmt_specs),'i');
+          } else if (is_remote_call_fmt) {
+            fmt_spec_count=scan_and_rewrite_call_fmt(litidx+(int)lval.constval,(int)(-lval.constval),
+                                                     fmt_specs,(int)sizeof(fmt_specs),'s');
+          } else {
+            fmt_spec_count=scan_and_rewrite_json_fmt(litidx+(int)lval.constval,(int)(-lval.constval),
+                                                     fmt_specs,(int)sizeof(fmt_specs));
+          }
+        }
         /* Mark the symbol as "read" so it won't be omitted from P-code.
          * Native functions are marked as read at the point of their call,
          * so we don't handle them here; see ffcall().
@@ -3340,24 +3487,66 @@ static int nesting=0;
           break;
         case iVARARGS:
           /* always pass by reference */
-          if (lval.is_string) {
-            sc_need_slice_rt=TRUE;
-            if (lvalue)
-              rvalue(&lval);
-            pushreg(sPRI);
-            call_slice_rt("__str_cstr",1);
-          } else if (lval.strict_type==stJSON) {
-            if (lval.own_sym!=NULL && lval.own_sym->own_mode!=owNONE)
-              own_check_read(lval.own_sym);
-            sc_need_slice_rt=TRUE;
-            sc_need_json_rt=TRUE;
-            if (lvalue)
-              rvalue(&lval);
-            pushreg(sPRI);
-            call_slice_rt(lval.is_json_elem ? "__json_to_str" : "__json_stringify",1);
-            pushreg(sPRI);
-            call_slice_rt("__str_cstr",1);
-          } else if (lval.ident==iVARIABLE || lval.ident==iREFERENCE) {
+          {
+            char fmt_spec=(vararg_idx<fmt_spec_count) ? fmt_specs[vararg_idx] : 0;
+            vararg_idx++;
+            if (fmt_spec=='j' && is_local_call_fmt) {
+              if (lval.own_sym!=NULL && lval.own_sym->own_mode!=owNONE)
+                own_check_read(lval.own_sym);
+              sc_need_slice_rt=TRUE;
+              sc_need_json_rt=TRUE;
+              if (lval.strict_type==stJSON && (lval.ident==iVARIABLE || lval.ident==iREFERENCE) && lvalue) {
+                address(lval.sym,sPRI);
+              } else {
+                if (lvalue && lval.ident!=iARRAY && lval.ident!=iREFARRAY)
+                  rvalue(&lval);
+                emit_json_wrap(&lval);
+                setheap_pri();
+                heapalloc++;
+                nest_stkusage++;
+              }
+            } else if (fmt_spec=='j') {
+              if (lval.own_sym!=NULL && lval.own_sym->own_mode!=owNONE)
+                own_check_read(lval.own_sym);
+              sc_need_slice_rt=TRUE;
+              sc_need_json_rt=TRUE;
+              if (lvalue && lval.ident!=iARRAY && lval.ident!=iREFARRAY)
+                rvalue(&lval);
+              emit_json_wrap(&lval);
+              pushreg(sPRI);
+              call_slice_rt("__json_stringify",1);
+              pushreg(sPRI);
+              call_slice_rt("__str_cstr",1);
+            } else if (lval.is_string) {
+              sc_need_slice_rt=TRUE;
+              if (lvalue)
+                rvalue(&lval);
+              pushreg(sPRI);
+              call_slice_rt("__str_cstr",1);
+            } else if (lval.strict_type==stJSON) {
+              if (lval.own_sym!=NULL && lval.own_sym->own_mode!=owNONE)
+                own_check_read(lval.own_sym);
+              sc_need_slice_rt=TRUE;
+              sc_need_json_rt=TRUE;
+              if (lvalue)
+                rvalue(&lval);
+              if (fmt_spec=='d' || fmt_spec=='i' || fmt_spec=='x' || fmt_spec=='c' || fmt_spec=='b') {
+                emit_json_unbox_sc3(stINT);
+                setheap_pri();
+                heapalloc++;
+                nest_stkusage++;
+              } else if (fmt_spec=='f') {
+                emit_json_unbox_sc3(stFLOAT);
+                setheap_pri();
+                heapalloc++;
+                nest_stkusage++;
+              } else {
+                pushreg(sPRI);
+                call_slice_rt(lval.is_json_elem ? "__json_to_str" : "__json_stringify",1);
+                pushreg(sPRI);
+                call_slice_rt("__str_cstr",1);
+              }
+            } else if (lval.ident==iVARIABLE || lval.ident==iREFERENCE) {
             assert(lval.sym!=NULL);
             if ((lval.sym->usage & uCONST)!=0 && (arg[argidx].usage & uCONST)==0) {
               /* treat a "const" variable passed to a function with a non-const
@@ -3396,6 +3585,7 @@ static int nesting=0;
           check_tagmismatch_multiple(arg[argidx].tags,arg[argidx].numtags,lval.tag,-1);
           if (lval.tag!=0)
             append_constval(&taglst,arg[argidx].name,lval.tag,0);
+          }
           break;
         case iVARIABLE:
           if ((arg[argidx].is_string || arg[argidx].strict_type==stANY)
