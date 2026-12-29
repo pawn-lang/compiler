@@ -1,0 +1,6 @@
+{
+  'test_type': 'runtime',
+  'output': """OOP Virtual OK
+oop_virtual.amx returns 0""",
+  'should_fail': False
+}

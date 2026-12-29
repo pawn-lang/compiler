@@ -1,0 +1,6 @@
+{
+  'test_type': 'runtime',
+  'output': """OOP Interface OK
+oop_interface.amx returns 0""",
+  'should_fail': False
+}

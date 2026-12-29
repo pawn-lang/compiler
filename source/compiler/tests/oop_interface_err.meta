@@ -1,0 +1,8 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+oop_interface_err.pwn(7) : error 004: function "Print" is not implemented
+oop_interface_err.pwn(14) : error 029: invalid expression, assumed zero
+oop_interface_err.pwn(16) : error 094: type mismatch: expected "Printable", but found "Plain"
+"""
+}

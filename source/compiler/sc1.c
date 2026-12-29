@@ -115,6 +115,111 @@ SC_FUNC class_info_t *oop_find_class_by_id(int id)
   return &sc_classes[id - 1];
 }
 
+SC_FUNC int oop_get_class_count(void)
+{
+  return sc_num_classes;
+}
+
+SC_FUNC class_info_t *oop_get_class_at(int idx)
+{
+  if (idx < 0 || idx >= sc_num_classes)
+    return NULL;
+  return &sc_classes[idx];
+}
+
+SC_FUNC symbol *oop_find_dtor(class_info_t *cls)
+{
+  while (cls != NULL) {
+    if (cls->has_destructor) {
+      symbol *s = findglb(cls->dtor_mangled, sGLOBAL);
+      if (s != NULL && s->ident == iFUNCTN)
+        return s;
+    }
+    cls = oop_find_class_by_id(cls->parent_id);
+  }
+  return NULL;
+}
+
+SC_FUNC int oop_has_any_dtor(class_info_t *cls)
+{
+  int i;
+  if (cls == NULL)
+    return FALSE;
+  if (oop_find_dtor(cls) != NULL)
+    return TRUE;
+  for (i = 0; i < sc_num_classes; i++) {
+    class_info_t *sub = &sc_classes[i];
+    if (sub->id != cls->id && oop_is_subclass(sub->id, cls->id) && sub->has_destructor)
+      return TRUE;
+  }
+  return FALSE;
+}
+
+/* Emit a destructor call for an object handle currently in PRI.
+ * Dispatches dynamically when subclasses define their own destructors.
+ */
+SC_FUNC void oop_emit_dtor_call(class_info_t *cls)
+{
+  symbol *base_dtor;
+  int sub_ids[sMAX_CLASSES];
+  symbol *sub_dtors[sMAX_CLASSES];
+  int sub_cnt = 0;
+  int i;
+
+  if (cls == NULL)
+    return;
+  base_dtor = oop_find_dtor(cls);
+  for (i = 0; i < sc_num_classes; i++) {
+    class_info_t *sub = &sc_classes[i];
+    if (sub->id != cls->id && oop_is_subclass(sub->id, cls->id)) {
+      symbol *sd = oop_find_dtor(sub);
+      if (sd != NULL && sd != base_dtor) {
+        sub_ids[sub_cnt] = sub->id;
+        sub_dtors[sub_cnt] = sd;
+        sub_cnt++;
+      }
+    }
+  }
+  if (sub_cnt == 0) {
+    if (base_dtor != NULL) {
+      pushreg(sPRI);
+      pushval(sizeof(cell));
+      ffcall(base_dtor, NULL, 1);
+      if (sc_status != statSKIP)
+        markusage(base_dtor, uREAD);
+    }
+    return;
+  }
+  /* Dynamic dispatch based on runtime class_id stored at [this + 0] */
+  pushreg(sPRI);          /* arg0: this */
+  dereference();          /* PRI = *(cell*)this = runtime class_id */
+  pushreg(sPRI);
+  popreg(sALT);           /* ALT = runtime class_id */
+  pushval(sizeof(cell));  /* arg count = 1 cell */
+  {
+    int lbl_done = getlabel();
+    for (i = 0; i < sub_cnt; i++) {
+      int lbl_next = getlabel();
+      ldconst((cell)sub_ids[i], sPRI);
+      ob_eq();
+      jmp_eq0(lbl_next);
+      ffcall(sub_dtors[i], NULL, 1);
+      if (sc_status != statSKIP)
+        markusage(sub_dtors[i], uREAD);
+      jumplabel(lbl_done);
+      setlabel(lbl_next);
+    }
+    if (base_dtor != NULL) {
+      ffcall(base_dtor, NULL, 1);
+      if (sc_status != statSKIP)
+        markusage(base_dtor, uREAD);
+    } else {
+      modstk(2 * sizeof(cell)); /* pop unused argcount + this */
+    }
+    setlabel(lbl_done);
+  }
+}
+
 SC_FUNC class_field_t *oop_find_field(class_info_t *cls, const char *name)
 {
   int i;
@@ -146,12 +251,32 @@ SC_FUNC int oop_is_subclass(int child_id, int parent_id)
   if (child_id == parent_id)
     return TRUE;
   c = oop_find_class_by_id(child_id);
-  while (c != NULL && c->parent_id > 0) {
+  while (c != NULL) {
+    int i;
     if (c->parent_id == parent_id)
       return TRUE;
+    for (i = 0; i < c->num_ifaces; i++) {
+      if (c->iface_ids[i] == parent_id || oop_is_subclass(c->iface_ids[i], parent_id))
+        return TRUE;
+    }
     c = oop_find_class_by_id(c->parent_id);
   }
   return FALSE;
+}
+
+static void oop_verify_interface_contract(class_info_t *cls, class_info_t *iface)
+{
+  int i;
+  if (cls == NULL || iface == NULL)
+    return;
+  if (iface->parent_id > 0)
+    oop_verify_interface_contract(cls, oop_find_class_by_id(iface->parent_id));
+  for (i = 0; i < iface->num_methods; i++) {
+    class_method_t *impl = oop_find_method(cls, iface->methods[i].name);
+    if (impl == NULL) {
+      error(4, iface->methods[i].name); /* function "<name>" is not implemented */
+    }
+  }
 }
 
 static void oop_reset_classes(void)
@@ -388,7 +513,8 @@ static void parse(void);
 static void dumplits(void);
 static void dumpzero(int count);
 static void declfuncvar(int fpublic,int fstatic,int fstock,int fconst);
-static void decl_class(void);
+static void decl_class(int is_interface);
+static int sc_parsing_iface_method = FALSE;
 static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,
                     int stock,int fconst);
 static int declloc(int fstatic);
@@ -756,6 +882,22 @@ long pc_lengthbin(void *handle)
 #endif  /* !defined NO_MAIN */
 
 
+static const char *format_mem_size(unsigned long long bytes, char *buf, size_t bufsz)
+{
+  const double KB = 1024.0;
+  const double MB = 1024.0 * 1024.0;
+  const double GB = 1024.0 * 1024.0 * 1024.0;
+  if ((double)bytes >= GB)
+    snprintf(buf, bufsz, "%.2f GB", (double)bytes / GB);
+  else if ((double)bytes >= MB)
+    snprintf(buf, bufsz, "%.2f MB", (double)bytes / MB);
+  else if ((double)bytes >= KB)
+    snprintf(buf, bufsz, "%.2f KB", (double)bytes / KB);
+  else
+    snprintf(buf, bufsz, "%llu bytes", bytes);
+  return buf;
+}
+
 /*  "main" of the compiler
  */
 #if defined __cplusplus
@@ -1059,7 +1201,6 @@ int pc_compile(int argc, char *argv[])
   if (cache_get_mode()==CACHE_MEM && !sc_listing)
     cache_stream_begin_replay(&sc_pass_stream);
   else if (pch_is_loaded()) {
-    pch_restore_pass2_subst();
     pch_begin_pass2_replay();
   } else if (pch_has_checkpoint())
     cache_stream_reset_for_record(pch_get_pass2_stream());
@@ -1134,18 +1275,24 @@ cleanup:
       if (pc_amxram>0 && (glb_declared+pc_stksize)*sizeof(cell)>=(unsigned long)pc_amxram)
         flag_exceed=1;
       if ((sc_debug & sSYMBOLIC)!=0 || verbosity>=2 || stacksize+32>=(long)pc_stksize || flag_exceed) {
-        pc_printf("Header size:       %8ld bytes\n", (long)hdrsize);
-        pc_printf("Code size:         %8ld bytes\n", (long)code_idx);
-        pc_printf("Data size:         %8ld bytes\n", (long)glb_declared*sizeof(cell));
-        pc_printf("Stack/heap size:   %8ld bytes; ", (long)pc_stksize*sizeof(cell));
+        char sbuf[64];
+        unsigned long long hdr_b=(unsigned long long)hdrsize;
+        unsigned long long code_b=(unsigned long long)code_idx;
+        unsigned long long data_b=(unsigned long long)glb_declared*(unsigned long long)sizeof(cell);
+        unsigned long long stk_b=(unsigned long long)pc_stksize*(unsigned long long)sizeof(cell);
+        unsigned long long est_b=(unsigned long long)stacksize*(unsigned long long)sizeof(cell);
+        pc_printf("Header size:       %14s\n", format_mem_size(hdr_b, sbuf, sizeof(sbuf)));
+        pc_printf("Code size:         %14s\n", format_mem_size(code_b, sbuf, sizeof(sbuf)));
+        pc_printf("Data size:         %14s\n", format_mem_size(data_b, sbuf, sizeof(sbuf)));
+        pc_printf("Stack/heap size:   %14s; ", format_mem_size(stk_b, sbuf, sizeof(sbuf)));
         pc_printf("estimated max. usage");
         if (recursion)
           pc_printf(": unknown, due to recursion\n");
         else if ((pc_memflags & suSLEEP_INSTR)!=0)
           pc_printf(": unknown, due to the \"sleep\" instruction\n");
         else
-          pc_printf("=%ld cells (%ld bytes)\n",stacksize,stacksize*sizeof(cell));
-        pc_printf("Total requirements:%8ld bytes\n", (long)hdrsize+(long)code_idx+(long)glb_declared*sizeof(cell)+(long)pc_stksize*sizeof(cell));
+          pc_printf("=%ld cells (%s)\n", stacksize, format_mem_size(est_b, sbuf, sizeof(sbuf)));
+        pc_printf("Total requirements:%14s\n", format_mem_size(hdr_b+code_b+data_b+stk_b, sbuf, sizeof(sbuf)));
       } /* if */
       if (flag_exceed)
         error(106,pc_amxlimit+pc_amxram); /* this causes a jump back to label "cleanup" */
@@ -2214,7 +2361,13 @@ static void parse(void)
     case tSYMBOL:
       if (strcmp(str,"class")==0) {
         if (!matchtoken('(')) {
-          decl_class();
+          decl_class(FALSE);
+          break;
+        }
+        lexpush();
+      } else if (strcmp(str,"interface")==0) {
+        if (!matchtoken('(')) {
+          decl_class(TRUE);
           break;
         }
         lexpush();
@@ -2475,7 +2628,7 @@ static void insert_docstring_separator(void)
   #define insert_docstring_separator()
 #endif
 
-static void decl_class(void)
+static void decl_class(int is_interface)
 {
   char cname[sNAMEMAX+1];
   class_info_t *cls;
@@ -2504,11 +2657,12 @@ static void decl_class(void)
     cls = &sc_classes[sc_num_classes++];
     memset(cls, 0, sizeof(*cls));
     cls->id = sc_num_classes;
+    cls->is_interface = is_interface;
     strcpy(cls->name, cname);
   }
   sc_need_slice_rt = TRUE;
 
-  /* optional "extends ParentClass" */
+  /* optional "extends ParentClass" (or ParentInterface for interfaces) */
   tok = lex(&val, &str);
   if (tok == tSYMBOL && strcmp(str, "extends") == 0) {
     if (needtoken(tSYMBOL)) {
@@ -2517,6 +2671,10 @@ static void decl_class(void)
       parent = oop_find_class(str);
       if (parent == NULL) {
         error(17, str);
+      } else if (is_interface && !parent->is_interface) {
+        error(10);
+      } else if (!is_interface && parent->is_interface) {
+        error(10);
       } else if (!is_pass2) {
         int fi;
         cls->parent_id = parent->id;
@@ -2532,24 +2690,61 @@ static void decl_class(void)
     lexpush();
   }
 
+  /* optional "implements Interface1, Interface2, ..." (classes only) */
+  tok = lex(&val, &str);
+  if (!is_interface && tok == tSYMBOL && strcmp(str, "implements") == 0) {
+    do {
+      if (needtoken(tSYMBOL)) {
+        class_info_t *iface;
+        tokeninfo(&val, &str);
+        iface = oop_find_class(str);
+        if (iface == NULL) {
+          error(17, str);
+        } else if (!iface->is_interface) {
+          error(10);
+        } else if (!is_pass2) {
+          if (cls->num_ifaces >= sMAX_CLASS_IFACES)
+            error(102, "class interfaces");
+          else
+            cls->iface_ids[cls->num_ifaces++] = iface->id;
+        }
+      }
+    } while (matchtoken(','));
+  } else {
+    lexpush();
+  }
+
   needtoken('{');
   sc_cur_class_id = cls->id;
 
   while (freading && !matchtoken('}')) {
     int is_private = FALSE;
+    int is_virtual = FALSE;
+    int is_override = FALSE;
     char mname[sNAMEMAX+1];
     int ftag = 0, fis_str = FALSE, fstype = stNONE, fcid = 0;
     int got_field_type = FALSE;
 
-    if (matchtoken(tPUBLIC)) {
-      is_private = FALSE;
-    } else {
+    for (;;) {
+      if (matchtoken(tPUBLIC)) {
+        is_private = FALSE;
+        continue;
+      }
       tok = lex(&val, &str);
       if (tok == tSYMBOL && strcmp(str, "private") == 0) {
         is_private = TRUE;
-      } else {
-        lexpush();
+        continue;
       }
+      if (tok == tSYMBOL && strcmp(str, "virtual") == 0) {
+        is_virtual = TRUE;
+        continue;
+      }
+      if (tok == tSYMBOL && strcmp(str, "override") == 0) {
+        is_override = TRUE;
+        continue;
+      }
+      lexpush();
+      break;
     }
 
     tok = lex(&val, &str);
@@ -2567,7 +2762,11 @@ static void decl_class(void)
           cls->has_constructor = TRUE;
           strcpy(cls->ctor_mangled, mangled);
         } else {
+          class_info_t *pcls = oop_find_class_by_id(cls->parent_id);
           cls->has_destructor = TRUE;
+          cls->dtor_is_virtual = is_virtual || is_override || (pcls != NULL && pcls->dtor_is_virtual);
+          if (is_override && pcls != NULL)
+            pcls->dtor_is_virtual = TRUE;
           strcpy(cls->dtor_mangled, mangled);
         }
       }
@@ -2611,6 +2810,20 @@ static void decl_class(void)
       if (strlen(mangled) > sNAMEMAX)
         mangled[sNAMEMAX] = '\0';
       if (!is_pass2) {
+        class_info_t *pcls = oop_find_class_by_id(cls->parent_id);
+        class_method_t *pm = (pcls != NULL) ? oop_find_method(pcls, mname) : NULL;
+        int implements_iface_method = FALSE;
+        if (!is_interface) {
+          int ii;
+          for (ii = 0; ii < cls->num_ifaces; ii++) {
+            if (oop_find_method(oop_find_class_by_id(cls->iface_ids[ii]), mname) != NULL) {
+              implements_iface_method = TRUE;
+              break;
+            }
+          }
+        }
+        if (is_override && pm == NULL && !implements_iface_method)
+          error(17, mname);
         if (cls->num_methods >= sMAX_CLASS_METHODS) {
           error(102, "class methods");
         } else {
@@ -2618,11 +2831,27 @@ static void decl_class(void)
           strcpy(m->name, mname);
           strcpy(m->mangled, mangled);
           m->owner_class_id = cls->id;
-          m->is_private = (char)is_private;
+          m->is_private = (char)(is_interface ? FALSE : is_private);
+          m->is_virtual = (char)(is_interface || is_virtual || is_override || implements_iface_method || (pm != NULL && pm->is_virtual));
+          m->is_override = (char)(is_override || pm != NULL || implements_iface_method);
+          if (m->is_virtual && pm != NULL) {
+            /* Mark ancestor declarations virtual so base references dispatch dynamically */
+            class_info_t *anc = pcls;
+            while (anc != NULL) {
+              int mi;
+              for (mi = 0; mi < anc->num_methods; mi++) {
+                if (strcmp(anc->methods[mi].name, mname) == 0)
+                  anc->methods[mi].is_virtual = TRUE;
+              }
+              anc = oop_find_class_by_id(anc->parent_id);
+            }
+          }
         }
       }
       sc_inject_this_class_id = cls->id;
+      sc_parsing_iface_method = is_interface;
       newfunc(mangled, ftag, FALSE, FALSE, TRUE);
+      sc_parsing_iface_method = FALSE;
       sc_inject_this_class_id = 0;
       continue;
     }
@@ -2696,6 +2925,13 @@ static void decl_class(void)
       } else {
         free(def_str);
       }
+    }
+  }
+
+  if (!is_interface && sc_status == statWRITE) {
+    int ii;
+    for (ii = 0; ii < cls->num_ifaces; ii++) {
+      oop_verify_interface_contract(cls, oop_find_class_by_id(cls->iface_ids[ii]));
     }
   }
 
@@ -5205,6 +5441,12 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
   if (state_id>0 && (opertok!=0 || strcmp(symbolname,uMAINFUNC)==0))
     error(82);          /* operators may not have states, main() may neither */
   attachstatelist(sym,state_id);
+  if (sc_parsing_iface_method) {
+    needtoken(tTERM);
+    sym->usage|=uPROTOTYPED;
+    delete_symbols(&loctab,0,TRUE,TRUE);
+    return TRUE;
+  }
   /* "declargs()" found the ")"; if a ";" appears after this, it was a
    * prototype */
   if (matchtoken(';')) {
@@ -7162,16 +7404,9 @@ static void statement(int *lastindent,int allow_decl)
       }
       if (sc_last_expr_strict_type==stCLASS && sc_last_expr_class_id>0) {
         class_info_t *dcls=oop_find_class_by_id(sc_last_expr_class_id);
-        if (dcls!=NULL && dcls->has_destructor) {
-          symbol *dsym=findglb(dcls->dtor_mangled,sGLOBAL);
+        if (dcls!=NULL && oop_has_any_dtor(dcls)) {
           pushreg(sPRI); /* save obj */
-          pushreg(sPRI); /* push this */
-          pushval(sizeof(cell));
-          if (dsym!=NULL && dsym->ident==iFUNCTN) {
-            ffcall(dsym,NULL,1);
-            if (sc_status!=statSKIP)
-              markusage(dsym,uREAD);
-          }
+          oop_emit_dtor_call(dcls);
           popreg(sPRI);  /* restore obj */
         }
       }

@@ -103,6 +103,12 @@ main() {
 		new s2: string<owned> = clone(s1);
 		assert(s1 == "Pawn");
 		assert(s2 == "Pawn");
+
+		new b1: Box<owned> = new Box(123);
+		new b2: Box<owned> = clone(b1);
+		b2.Set(456);
+		assert(b1.Get() == 123);
+		assert(b2.Get() == 456);
 	}
 
 	// 5. Explicit delete on owned variable (marks destroyed, no double-free at scope exit)

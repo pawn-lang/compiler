@@ -118,6 +118,31 @@ main() {
 	gl = g_data["level"];
 	assert(gl == 99);
 
+	// 9. Runtime contract for missing properties, null propagation, and non-object safety
+	assert(json_type(data.tidak_ada) == 0);
+	assert(json_type(data.tidak_ada.bersarang) == 0);
+	assert(json_type(data.kosong.sub) == 0);
+	new m_int: int = data.tidak_ada;
+	new m_flt: float = data.tidak_ada;
+	new m_bool: bool = data.tidak_ada;
+	new m_str: string = data.tidak_ada;
+	assert(m_int == 0);
+	assert(_:m_flt == _:0.0);
+	assert(m_bool == false);
+	assert(m_str == "");
+	assert(json_stringify(data.tidak_ada) == "null");
+	// Inserting a new property via dot operator
+	data.baru = 42;
+	new baru_val: int = data.baru;
+	assert(baru_val == 42);
+	// Out-of-bounds array access returns null safely
+	assert(json_type(data.hobi[99]) == 0);
+	assert(json_type(data.hobi[-1]) == 0);
+	// Mutating a null or non-object JSON value is a safe no-op
+	new null_j: json = null;
+	null_j.x = 123;
+	assert(json_type(null_j.x) == 0);
+
 	printf("%j | %s=%d | %%j=%j | ", u, u["nama"], u["umur"], u["nama"]);
 	print("JSON basic OK\n");
 }
