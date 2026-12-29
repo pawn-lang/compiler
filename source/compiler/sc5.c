@@ -137,6 +137,35 @@ static char *errmsg[] = {
 /*095*/  "cannot access private member \"%s\" of class \"%s\"\n"
 };
 
+static char *own_errmsg[] = {
+/*300*/  "use of moved value \"%s\" (moved on line %d)\n",
+/*301*/  "cannot move \"%s\" while it is borrowed (borrow on line %d)\n",
+/*302*/  "cannot move \"%s\" more than once\n",
+/*303*/  "cannot borrow \"%s\" as mutable more than once at a time (first borrow on line %d)\n",
+/*304*/  "cannot borrow \"%s\" as mutable while it is shared-borrowed (borrow on line %d)\n",
+/*305*/  "cannot borrow \"%s\" as shared while it is mutably borrowed (borrow on line %d)\n",
+/*306*/  "borrowed reference outlives its owner \"%s\"\n",
+/*307*/  "cannot destroy \"%s\" while it is borrowed (borrow on line %d)\n",
+/*308*/  "borrowed reference cannot escape its enclosing scope or function\n",
+/*309*/  "cannot overwrite owned variable \"%s\" without moving or deleting it first\n",
+/*310*/  "cannot assign a borrowed reference to an owned variable \"%s\"\n",
+/*311*/  "cannot borrow a temporary value; borrow from a named owner\n",
+/*312*/  "cannot use \"%s\": it may have been moved or borrowed on another control-flow path\n",
+/*313*/  "owned resources are not supported for global/static variables (\"%s\"); use explicit delete instead\n",
+/*314*/  "clone() is not defined for this resource type; only json and string can be cloned\n",
+/*315*/  "cannot move \"%s\" out of a loop; bind ownership to a loop-local variable instead\n",
+/*316*/  "ownership annotations on class fields are not yet supported (\"%s\")\n",
+/*317*/  "expected an owned value for \"%s\"; use move() or create a new resource\n",
+/*318*/  "cannot mutably access \"%s\" through a const or shared borrow\n",
+/*319*/  "cannot pass owned resource \"%s\" to a native function by reference without an ownership contract\n",
+/*320*/  "borrowed references cannot be returned from a function\n",
+/*321*/  "cannot access \"%s\" while it is mutably borrowed (borrow on line %d)\n",
+/*322*/  "cannot move \"%s\": only <owned> values can be moved\n",
+/*323*/  "cannot delete borrowed reference \"%s\"\n",
+/*324*/  "cannot transfer or alias managed resource into untyped variable \"%s\"; declare it <owned> or <borrowed>\n",
+/*325*/  "use of uninitialized ownership variable \"%s\"\n"
+};
+
 static char *fatalmsg[] = {
 /*100*/  "cannot read from file: \"%s\"\n",
 /*101*/  "cannot write to file: \"%s\"\n",
@@ -244,7 +273,7 @@ static short lastfile;
    */
   notice=(unsigned long)number >> (sizeof(long)*4);
   number&=(~(unsigned long)0) >> (sizeof(long)*4);
-  assert(number>0 && number<300);
+  assert(number>0 && number<400);
 
   /* errflag is reset on each semicolon.
    * In a two-pass compiler, an error should not be reported twice. Therefore
@@ -255,7 +284,7 @@ static short lastfile;
     return 0;
 
   /* also check for disabled warnings */
-  if (number>=200) {
+  if (number>=200 && number<300) {
     int index=(number-200)/8;
     int mask=1 << ((number-200)%8);
     if ((warnstack.disable[index] & mask)!=0)
@@ -273,6 +302,12 @@ static short lastfile;
     msg=fatalmsg[number-100];
     pre=prefix[1];
     errnum++;           /* a fatal error also counts as an error */
+  } else if (number>=300) {
+    assert(number>=300 && number<(300+sizeof(own_errmsg)/sizeof(own_errmsg[0])));
+    msg=own_errmsg[number-300];
+    pre=prefix[0];
+    errflag=TRUE;
+    errnum++;
   } else if (errwarn) {
     assert(number>=200 && number<(200+sizeof(warnmsg)/sizeof(warnmsg[0])));
     msg=warnmsg[number-200];
@@ -312,7 +347,7 @@ static short lastfile;
       memset(&d,0,sizeof(d));
       if (number>=100 && number<200)
         d.severity=DIAG_SEV_FATAL;
-      else if (number>=200 && !errwarn)
+      else if (number>=200 && number<300 && !errwarn)
         d.severity=DIAG_SEV_WARNING;
       else
         d.severity=DIAG_SEV_ERROR;
@@ -372,7 +407,7 @@ static short lastfile;
     errorcount=0;
   lastline=fline;
   lastfile=fcurrent;
-  if (number<200 || errwarn)
+  if (number<200 || number>=300 || errwarn)
     errorcount++;
   if (errorcount>=3)
     error(107);         /* too many error/warning messages on one line */

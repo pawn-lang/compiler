@@ -88,6 +88,8 @@ set(PAWNC_SRCS
   sc_cache.h
   sc_diag.c
   sc_diag.h
+  sc_own.c
+  sc_own.h
   sc_pch.c
   sc_pch.h
   sci18n.c

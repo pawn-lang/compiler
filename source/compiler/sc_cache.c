@@ -460,13 +460,16 @@ uint64_t cache_compute_flags_hash(int ver_int, int cell_size, int sc_debug,
     vals[7] = (uint32_t)pc_compat;
     vals[8] = (uint32_t)sc_ctrlchar;
     h = cache_hash_bytes(vals, sizeof(vals), 0x31484350ULL);
+    /* Ownership/destruction semantics change generated code even with identical
+     * CLI flags; bump the cache domain so pre-ownership AMX is never restored. */
+    h = cache_hash_bytes("PAWNO_OWNERSHIP_V1", sizeof("PAWNO_OWNERSHIP_V1") - 1, h);
     if (extra_flags != NULL && extra_flags[0] != '\0')
         h = cache_hash_bytes(extra_flags, strlen(extra_flags), h);
     return h;
 }
 
 #define PCACHE_MAGIC   0x31484350U /* 'P','C','H','1' */
-#define PCACHE_FMT_VER 1U
+#define PCACHE_FMT_VER 2U
 
 typedef struct s_pcache_header {
     uint32_t magic;
