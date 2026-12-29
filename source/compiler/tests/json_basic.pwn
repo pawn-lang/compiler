@@ -118,6 +118,6 @@ main() {
 	gl = g_data["level"];
 	assert(gl == 99);
 
-	printf("%s | ", u);
+	printf("%j | %s=%d | %%j=%j | ", u, u["nama"], u["umur"], u["nama"]);
 	print("JSON basic OK\n");
 }

@@ -1,6 +1,6 @@
 {
   'test_type': 'runtime',
-  'output': """{"nama":"Raihan","umur":25,"aktif":true} | JSON basic OK
+  'output': """{"nama":"Raihan","umur":25,"aktif":true} | Raihan=25 | %j="Raihan" | JSON basic OK
 json_basic.amx returns 0""",
   'should_fail': False
 }

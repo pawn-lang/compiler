@@ -534,6 +534,36 @@ main() {
 }
 ```
 
+### **Format Specifier JSON (`%j` dan `j`)**
+
+Compiler menyediakan format specifier khusus untuk memformat atau meneruskan nilai `json` melalui string format pada fungsi variadic:
+
+| Fungsi | Specifier | Perilaku | Target / Hasil |
+| --- | --- | --- | --- |
+| `printf`, `format`, dan fungsi format `%` lainnya | `%j` | Compiler menulis ulang `%j` menjadi `%s` di bytecode AMX dan men-serialize argumen via `json_stringify` (mendukung width/precision seperti `%.20j`, `%-15j`, serta escape `%%j`) | Output string JSON valid (`{"a":1}`, `[1,2]`, `"teks"`, `true`, `null`) |
+| `printf`, `format` (elemen JSON) | `%s`, `%d`/`%i`/`%x`/`%c`, `%f` | Elemen JSON otomatis di-unbox sesuai specifier (`%s` tanpa tanda kutip, `%d`/`%i` ke integer, `%f` ke float) | Nilai elemen langsung sesuai tipe format |
+| `CallLocalFunction`, `SetTimerEx` | `j` (tanpa `%`) | Compiler menulis ulang `j` menjadi `i` pada argumen format dan mengirim handle `json` secara langsung (1 cell, zero-copy dalam AMX yang sama) | Callback menerima parameter bertipe `json`, mis. `public OnOrderEvent(id, data: json)` |
+| `CallRemoteFunction` | `j` (tanpa `%`) | Compiler menulis ulang `j` menjadi `s` dan mengirim hasil serialisasi `json_stringify` agar aman lintas AMX/script | Callback menerima string JSON (`const data[]`) yang dapat di-`json_parse` |
+
+```pawn
+forward OnOrderUpdated(orderId, payload: json);
+public OnOrderUpdated(orderId, payload: json) {
+    printf("Order #%d: %j (kota=%s, total=%d)\n",
+        orderId, payload, payload.city, payload.total);
+    return 1;
+}
+
+main() {
+    new payload: json = { city: "Makassar", total: 350000 };
+
+    // Format string (%j) pada printf / format
+    printf("Payload JSON: %j\n", payload);
+
+    // Specifier 'j' pada CallLocalFunction / SetTimerEx (handle JSON langsung)
+    CallLocalFunction("OnOrderUpdated", "dj", 101, payload);
+}
+```
+
 ### **Perbandingan dengan library pawn-json**
 
 Library [Southclaws/pawn-json](https://github.com/Southclaws/pawn-json?utm_source=chatgpt.com) menyediakan API JSON berbasis `Node:`. Programmer membangun object dengan `JSON_Object`, `JSON_String`, `JSON_Int`, dan `JSON_Array`, lalu membaca property menggunakan fungsi seperti `JSON_GetString`, `JSON_GetInt`, `JSON_GetObject`, dan `JSON_GetArray`.
@@ -748,9 +778,12 @@ Operasi penting:
 - `clone(value)` membuat salinan resource. Implementasi yang diperiksa mendukung clone untuk `json` dan `string`.
 - `&mut value` membuat mutable borrow.
 - `delete value` menghancurkan resource owned secara eksplisit.
-- Resource owned memperoleh cleanup deterministik ketika scope berakhir.
+- **Scope `<owned>` vs `<borrowed>`:**
+  - Variabel lokal non-`static` `<owned>` mendapatkan **cleanup deterministik** (memanggil destructor dan membebaskan memori dalam urutan terbalik) secara otomatis ketika scope berakhir.
+  - Variabel `<owned>` **tidak wajib berada di local scope** — boleh dideklarasikan sebagai variabel **global** maupun **`static`**. Resource global/`static` `<owned>` tidak dihancurkan saat fungsi atau block berakhir, melainkan tetap hidup antar-pemanggilan fungsi sampai di-`delete` atau di-`move()` secara eksplisit.
+  - **Hanya `<borrowed>` yang wajib terikat pada scope:** deklarasi `<borrowed>` sebagai variabel global atau `static` ditolak saat kompilasi (`error 313`), pengembalian `<borrowed>` dari fungsi ditolak (`error 320`), dan borrow tidak boleh melampaui masa hidup pemiliknya (`error 306`).
 
-Compiler memeriksa kondisi seperti penggunaan setelah move, konflik peminjaman mutable, penghapusan resource yang sedang dipinjam, dan reference yang keluar dari scope pemiliknya.
+Compiler memeriksa kondisi seperti penggunaan setelah move, konflik peminjaman mutable, penghapusan resource yang sedang dipinjam, dan reference yang keluar dari scope pemiliknya dengan rentang kode diagnostik khusus ownership (**`error 300..325`**).
 
 ### **Kegunaan**
 
@@ -830,6 +863,29 @@ main() {
 
     // Setelah mutable borrow berakhir, owner dapat digunakan kembali.
     assert(item.GetQuantity() == 15);
+}
+```
+
+### **Contoh penggunaan: global `<owned>` dan local deterministic cleanup**
+
+```pawn
+new g_activeItem: InventoryItem<owned>;                    // Valid: owned global
+new g_config: json<owned> = { currency: "IDR", tax: 11 };  // Valid: owned JSON global
+// new g_badRef: InventoryItem<borrowed>;                  // Error 313: borrowed tidak boleh global
+
+stock InitializeStore() {
+    g_activeItem = new InventoryItem(100);
+    {
+        new localTemp: InventoryItem<owned> = new InventoryItem(5);
+        new ref: InventoryItem<borrowed> = g_activeItem;
+        assert(ref.GetQuantity() == 100);
+        assert(localTemp.GetQuantity() == 5);
+    } // localTemp otomatis di-destroy di sini; g_activeItem tetap hidup
+}
+
+stock ShutdownStore() {
+    assert(g_activeItem.GetQuantity() == 100);
+    delete g_activeItem; // Cleanup eksplisit untuk global owned
 }
 ```
 
