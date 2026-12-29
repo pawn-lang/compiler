@@ -110,6 +110,9 @@ typedef struct s_arginfo {  /* function argument info */
   char is_string;       /* TRUE if this argument is a dynamic string */
   char strict_type;     /* stNONE, stANY, stINT, stFLOAT, stBOOL, stSTRING, stJSON, stCLASS */
   int  class_id;        /* class ID when strict_type == stCLASS */
+  char own_mode;        /* owNONE, owOWNED, owBORROWED */
+  char own_mut;         /* TRUE for borrowed mutable (&mut) */
+  char own_const;       /* TRUE for borrowed, const */
 } arginfo;
 
 /*  Equate table, tagname table, library table */
@@ -185,7 +188,27 @@ typedef struct s_symbol {
   short is_inline_func;         /* TRUE if this is an __inline nested function */
   char strict_type;             /* stNONE, stANY, stINT, stFLOAT, stBOOL, stSTRING, stJSON, stCLASS */
   int  class_id;                /* class ID when strict_type == stCLASS */
+  char own_mode;                /* owNONE, owOWNED, owBORROWED */
+  char own_mut;                 /* TRUE for borrowed mutable (&mut) */
+  char own_const;               /* TRUE for borrowed, const */
+  char own_ret;                 /* owOWNED for functions returning an owned resource */
+  int  own_decl_line;           /* line of ownership declaration (diagnostics) */
+  int  own_decl_file;           /* file index of ownership declaration */
 } symbol;
+
+/* Ownership qualifiers (opt-in, modern PAWNO) */
+#define owNONE       0
+#define owOWNED      1
+#define owBORROWED   2
+
+/* Expression ownership provenance */
+#define oexNONE       0   /* ordinary expression */
+#define oexFRESH      1   /* newly allocated owned resource or clone() */
+#define oexMOVE       2   /* move(sym) */
+#define oexCLONE      3   /* clone(sym) */
+#define oexBORROW_SH  4   /* shared borrow of sym */
+#define oexBORROW_MUT 5   /* &mut sym */
+#define oexVAR        6   /* plain symbol reference */
 
 /* Strict type annotations */
 #define stNONE    0   /* legacy untyped or classic tagged symbol */
@@ -344,6 +367,8 @@ typedef struct s_value {
   char strict_type;     /* strict type of expression (stNONE..stCLASS) */
   char is_json_elem;    /* TRUE if expression is a JSON element access (auto-unboxable) */
   int  class_id;        /* class ID when strict_type == stCLASS */
+  char own_expr;        /* oexNONE..oexVAR */
+  struct s_symbol *own_sym; /* source symbol of move/clone/borrow */
 } value;
 
 /*  "while" statement queue (also used for "for" and "do - while" loops) */
@@ -1056,6 +1081,12 @@ SC_VDECL int sc_last_expr_is_string;
 SC_VDECL int sc_last_expr_strict_type;
 SC_VDECL int sc_last_expr_is_json_elem;
 SC_VDECL int sc_last_expr_class_id;
+SC_VDECL int sc_last_expr_own_expr;
+SC_VDECL symbol *sc_last_expr_own_sym;
+SC_VDECL int sc_pending_own_mode;
+SC_VDECL int sc_pending_own_mut;
+SC_VDECL int sc_pending_own_const;
+SC_VDECL int sc_in_own_loop;
 SC_VDECL int sc_cur_class_id;
 SC_FUNC int strict_type_from_name(const char *name);
 SC_FUNC const char *strict_type_name(int stype);
@@ -1073,6 +1104,7 @@ SC_FUNC char *read_slice_runtime_line(unsigned char *line, int num);
 
 #include "sc_diag.h"
 #include "sc_cache.h"
+#include "sc_own.h"
 
 SC_VDECL unsigned char raw_pline[sLINEMAX+1];
 SC_VDECL int pline_was_expanded;

@@ -1,0 +1,11 @@
+{
+  'test_type': 'output_check',
+  'errors': """
+ownership_err.pwn(9) : error 300: use of moved value "a" (moved on line 8)
+ownership_err.pwn(14) : error 304: cannot borrow "c" as mutable while it is shared-borrowed (borrow on line 13)
+ownership_err.pwn(17) : error 318: cannot mutably access "sh" through a const or shared borrow
+ownership_err.pwn(20) : error 323: cannot delete borrowed reference "sh"
+ownership_err.pwn(23) : error 317: expected an owned value for "d"; use move() or create a new resource
+ownership_err.pwn(26) : error 309: cannot overwrite owned variable "b" without moving or deleting it first
+"""
+}

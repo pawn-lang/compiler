@@ -118,6 +118,12 @@ SC_VDEFINE int sc_last_expr_is_string = FALSE;
 SC_VDEFINE int sc_last_expr_strict_type = stNONE;
 SC_VDEFINE int sc_last_expr_is_json_elem = FALSE;
 SC_VDEFINE int sc_last_expr_class_id = 0;
+SC_VDEFINE int sc_last_expr_own_expr = oexNONE;
+SC_VDEFINE symbol *sc_last_expr_own_sym = NULL;
+SC_VDEFINE int sc_pending_own_mode = owNONE;
+SC_VDEFINE int sc_pending_own_mut = FALSE;
+SC_VDEFINE int sc_pending_own_const = FALSE;
+SC_VDEFINE int sc_in_own_loop = 0;
 SC_VDEFINE int sc_cur_class_id = 0;
 
 SC_VDEFINE char sc_namespace[sNAMEMAX+1] = "";

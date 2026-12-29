@@ -129,13 +129,14 @@ int pc_printf(const char *message,...)
  */
 int pc_error(int number,char *message,char *filename,int firstline,int lastline,va_list argptr)
 {
-static char *prefix[3]={ "error", "fatal error", "warning" };
+static char *prefix[4]={ "error", "fatal error", "warning", "error" };
 
   if (number!=0) {
     char *pre;
+    int idx=number/100;
 
-    pre=prefix[number/100];
-    if (number>=200 && pc_geterrorwarnings()){
+    pre=(idx>=0 && idx<4) ? prefix[idx] : prefix[0];
+    if (number>=200 && number<300 && pc_geterrorwarnings()){
       pre=prefix[0];
     }
     if (firstline>=0)

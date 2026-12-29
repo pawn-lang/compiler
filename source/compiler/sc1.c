@@ -454,7 +454,7 @@ enum {
   TEST_OPT,             /* '(' <expr> ')' or <expr> */
 };
 static int lastst     = 0;      /* last executed statement type */
-static int nestlevel  = 0;      /* number of active (open) compound statements */
+int nestlevel  = 0;             /* number of active (open) compound statements */
 static int endlessloop= 0;      /* nesting level of endless loop */
 static int rettype    = 0;      /* the type that a "return" expression should have */
 static int skipinput  = 0;      /* number of lines to skip from the first input file */
@@ -516,13 +516,14 @@ int pc_printf(const char *message,...)
  */
 int pc_error(int number,char *message,char *filename,int firstline,int lastline,va_list argptr)
 {
-static char *prefix[3]={ "error", "fatal error", "warning" };
+static char *prefix[4]={ "error", "fatal error", "warning", "error" };
 
   if (number!=0) {
     char *pre;
+    int idx=number/100;
 
-    pre=prefix[number/100];
-    if (number>=200 && pc_geterrorwarnings()){
+    pre=(idx>=0 && idx<4) ? prefix[idx] : prefix[0];
+    if (number>=200 && number<300 && pc_geterrorwarnings()){
       pre=prefix[0];
     }
     if (firstline>=0)
@@ -2590,6 +2591,11 @@ static void decl_class(void)
     } else if (tok == tSYMBOL) {
       assert(strlen(str) <= sNAMEMAX);
       strcpy(mname, str);
+      {
+        int om=owNONE,omu=FALSE,omc=FALSE;
+        if (own_parse_qualifier(&om,&omu,&omc))
+          error(316,mname);
+      }
     } else {
       error(10);
       lexclr(TRUE);
@@ -2660,6 +2666,11 @@ static void decl_class(void)
             check_strict_type_ex(fstype, fcid, stNONE, 0, dtag, iCONSTEXPR, FALSE);
         }
       }
+      {
+        int om=owNONE,omu=FALSE,omc=FALSE;
+        if (own_parse_qualifier(&om,&omu,&omc))
+          error(316,mname);
+      }
       needtoken(tTERM);
       if (!is_pass2) {
         if (cls->num_fields >= sMAX_CLASS_FIELDS) {
@@ -2703,6 +2714,9 @@ static void declfuncvar(int fpublic,int fstatic,int fstock,int fconst)
   sc_pending_string=FALSE;
   sc_pending_strict_type=stNONE;
   sc_pending_class_id=0;
+  sc_pending_own_mode=owNONE;
+  sc_pending_own_mut=FALSE;
+  sc_pending_own_const=FALSE;
   tag=0;
   tok=lex(&val,&str);
   if (tok==tLABEL) {
@@ -2769,7 +2783,13 @@ static void declfuncvar(int fpublic,int fstatic,int fstock,int fconst)
     assert(strlen(str)<=sNAMEMAX);
     strcpy(name,str);
     if (!sc_pending_slice) {
+      int om=owNONE,omu=FALSE,omc=FALSE;
       try_parse_colon_strict_type(&tag,&is_str,&stype,&cid);
+      if (stype!=stNONE && own_parse_qualifier(&om,&omu,&omc)) {
+        sc_pending_own_mode=om;
+        sc_pending_own_mut=omu;
+        sc_pending_own_const=omc;
+      }
       if (stype!=stNONE) {
         sc_pending_string=is_str;
         sc_pending_strict_type=stype;
@@ -3025,6 +3045,11 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
       sc_pending_strict_type=stNONE;
       cid=sc_pending_class_id;
       sc_pending_class_id=0;
+      if (sc_pending_own_mode != owNONE)
+        error(313,name);
+      sc_pending_own_mode=owNONE;
+      sc_pending_own_mut=FALSE;
+      sc_pending_own_const=FALSE;
       firstname=NULL;
     } else {
       int got_strict=FALSE;
@@ -3038,7 +3063,10 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
         assert(strlen(str)<=sNAMEMAX);
         strcpy(lbl,str);
         if (try_parse_label_strict_type(lbl,name,&tag,&is_string,&stype,&cid)) {
+          int om=owNONE,omu=FALSE,omc=FALSE;
           got_strict=TRUE;
+          if (own_parse_qualifier(&om,&omu,&omc) && om!=owNONE)
+            error(313,name);
         } else {
           tag=pc_addtag(lbl);
         }
@@ -3069,8 +3097,12 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
         } /* if */
         assert(strlen(str)<=sNAMEMAX);
         strcpy(name,str);                 /* save symbol name */
-        if (!is_slice)
+        if (!is_slice) {
+          int om=owNONE,omu=FALSE,omc=FALSE;
           try_parse_colon_strict_type(&tag,&is_string,&stype,&cid);
+          if (stype!=stNONE && own_parse_qualifier(&om,&omu,&omc) && om!=owNONE)
+            error(313,name);
+        }
       }
     } /* if */
     if (sc_namespace[0]!='\0')
@@ -3368,6 +3400,7 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
 static int declloc(int fstatic)
 {
   int ident,tag,is_slice,is_string,stype,cid,was_explicit_any;
+  int own_mode=owNONE,own_mut=FALSE,own_const=FALSE;
   int idxtag[sDIMEN_MAX];
   char name[sNAMEMAX+1];
   symbol *sym;
@@ -3393,6 +3426,7 @@ static int declloc(int fstatic)
     stype=stNONE;
     cid=0;
     was_explicit_any=FALSE;
+    own_mode=owNONE; own_mut=FALSE; own_const=FALSE;
     tag=0;
     tok=lex(&val,&str);
     if (tok==tLABEL) {
@@ -3400,7 +3434,10 @@ static int declloc(int fstatic)
       assert(strlen(str)<=sNAMEMAX);
       strcpy(lbl,str);
       if (try_parse_label_strict_type(lbl,name,&tag,&is_string,&stype,&cid)) {
+        int om=owNONE,omu=FALSE,omc=FALSE;
         got_strict=TRUE;
+        own_parse_qualifier(&om,&omu,&omc);
+        own_mode=om; own_mut=omu; own_const=omc;
         if (stype==stANY)
           was_explicit_any=TRUE;
       } else {
@@ -3438,7 +3475,11 @@ static int declloc(int fstatic)
       assert(strlen(str)<=sNAMEMAX);
       strcpy(name,str);                   /* save symbol name */
       if (!is_slice) {
+        int om=owNONE,omu=FALSE,omc=FALSE;
         try_parse_colon_strict_type(&tag,&is_string,&stype,&cid);
+        if (stype!=stNONE)
+          own_parse_qualifier(&om,&omu,&omc);
+        own_mode=om; own_mut=omu; own_const=omc;
         if (stype==stANY)
           was_explicit_any=TRUE;
       }
@@ -3524,6 +3565,13 @@ static int declloc(int fstatic)
       sym->flags|=flagSTRING;
     sym->strict_type=(char)((ident==iVARIABLE) ? stype : stNONE);
     sym->class_id=(ident==iVARIABLE && stype==stCLASS) ? cid : 0;
+    if (own_mode != owNONE) {
+      if (fstatic || ident != iVARIABLE) {
+        error(313,name);
+      } else {
+        own_register(sym, own_mode, own_mut, own_const);
+      }
+    }
     if (fconst)
       sym->usage|=uCONST;
     if (!fstatic) {             /* static variables already initialized */
@@ -3558,9 +3606,16 @@ static int declloc(int fstatic)
               if (sc_status!=statSKIP)
                 markusage(rtsym,uREAD);
             } /* if */
+            sc_last_expr_is_string=TRUE;
+            sc_last_expr_own_expr=oexFRESH;
+            sc_last_expr_own_sym=NULL;
           } /* if */
           sym->usage |= uDEFINE;
           explicit_init=TRUE;
+          if (own_mode != owNONE || sc_last_expr_own_expr != oexNONE ||
+              (sc_last_expr_own_sym != NULL && sc_last_expr_own_sym->own_mode != owNONE)) {
+            own_check_store(sym, sc_last_expr_own_expr, sc_last_expr_own_sym);
+          }
         } else {
           ldconst(0,sPRI);      /* uninitialized variable, set to zero */
         } /* if */
@@ -4983,6 +5038,9 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
     sc_pending_slice=FALSE;
     is_string_ret=sc_pending_string;
     sc_pending_string=FALSE;
+    sc_pending_own_mode=owNONE;
+    sc_pending_own_mut=FALSE;
+    sc_pending_own_const=FALSE;
   } else {
     tag= (firsttag>=0) ? firsttag : pc_addtag(NULL);
     if (matchtoken('[')) {
@@ -5078,6 +5136,17 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
           sym->flags|=flagSTRING;
           is_string_ret=TRUE;
         }
+        {
+          int rom=owNONE,romu=FALSE,romc=FALSE;
+          if (own_parse_qualifier(&rom,&romu,&romc)) {
+            if (rom==owOWNED) {
+              sym->own_ret=owOWNED;
+              sc_need_slice_rt=TRUE;
+            } else if (rom==owBORROWED) {
+              error(320);
+            }
+          }
+        }
         check_reparse(sym);
       } else {
         error(10);
@@ -5167,7 +5236,10 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
     } /* if */
   #endif
   sc_curstates=state_id;/* set state id, for accessing global state variables */
+  own_func_begin(sym);
   statement(NULL,FALSE);
+  own_scope_cleanup(0);
+  own_func_end();
   sc_curstates=0;
   if ((rettype & uRETVALUE)!=0)
     sym->usage|=uRETVALUE;
@@ -5252,6 +5324,8 @@ static int argcompare(arginfo *a1,arginfo *a2)
     result= a1->strict_type==a2->strict_type; /* strict type */
   if (result)
     result= a1->class_id==a2->class_id;       /* class id */
+  if (result)
+    result= a1->own_mode==a2->own_mode && a1->own_mut==a2->own_mut && a1->own_const==a2->own_const;
   for (i=0; result && i<a1->numtags; i++)
     result= a1->tags[i]==a2->tags[i];
   if (result)
@@ -5301,6 +5375,7 @@ static int declargs(symbol *sym,int chkshadow)
   arginfo arg, *arglist;
   char name[sNAMEMAX+1];
   int ident,fpublic,fconst,is_slice,is_string,stype,cid;
+  int own_mode=owNONE,own_mut=FALSE,own_const=FALSE;
   int idx;
 
   /* if the function is already defined earlier, get the number of arguments
@@ -5378,6 +5453,7 @@ static int declargs(symbol *sym,int chkshadow)
           assert(strlen(ptr)<=sNAMEMAX);
           strcpy(lbl,ptr);
           if (try_parse_label_strict_type(lbl,name,&ttag,&is_string,&stype,&cid)) {
+            own_parse_qualifier(&own_mode,&own_mut,&own_const);
             tags[0]=ttag;
             numtags=1;
             tok=tSYMBOL;
@@ -5428,6 +5504,7 @@ static int declargs(symbol *sym,int chkshadow)
           int ttag=0;
           try_parse_colon_strict_type(&ttag,&is_string,&stype,&cid);
           if (stype!=stNONE) {
+            own_parse_qualifier(&own_mode,&own_mut,&own_const);
             tags[0]=ttag;
             numtags=1;
           }
@@ -5443,6 +5520,9 @@ static int declargs(symbol *sym,int chkshadow)
         sc_pending_string=is_string;
         sc_pending_strict_type=stype;
         sc_pending_class_id=cid;
+        sc_pending_own_mode=own_mode;
+        sc_pending_own_mut=own_mut;
+        sc_pending_own_const=own_const;
         /* Stack layout:
          *   base + 0*sizeof(cell)  == previous "base"
          *   base + 1*sizeof(cell)  == function return address
@@ -5481,6 +5561,9 @@ static int declargs(symbol *sym,int chkshadow)
         is_string=FALSE;
         stype=stNONE;
         cid=0;
+        own_mode=owNONE;
+        own_mut=FALSE;
+        own_const=FALSE;
         break;
       case tELLIPS:
         if (ident!=iVARIABLE)
@@ -5590,6 +5673,12 @@ static void doarg(char *name,int ident,int offset,int tags[],int numtags,
   sc_pending_strict_type=stNONE;
   arg->class_id=sc_pending_class_id;
   sc_pending_class_id=0;
+  arg->own_mode=(char)sc_pending_own_mode;
+  arg->own_mut=(char)sc_pending_own_mut;
+  arg->own_const=(char)sc_pending_own_const;
+  sc_pending_own_mode=owNONE;
+  sc_pending_own_mut=FALSE;
+  sc_pending_own_const=FALSE;
   if (!arg->is_slice && !arg->is_string && matchtoken('[')) {
     if (ident==iREFERENCE)
       error(67,name);           /* illegal declaration ("&name[]" is unsupported) */
@@ -5702,6 +5791,9 @@ static void doarg(char *name,int ident,int offset,int tags[],int numtags,
       argsym->flags|=flagSTRING;
     argsym->strict_type=arg->strict_type;
     argsym->class_id=arg->class_id;
+    argsym->own_mode=arg->own_mode;
+    argsym->own_mut=arg->own_mut;
+    argsym->own_const=arg->own_const;
     if (fpublic) {
       argsym->usage|=uREAD;     /* arguments of public functions are always "used" */
       if(argsym->ident==iREFARRAY || argsym->ident==iREFERENCE)
@@ -7026,6 +7118,10 @@ static void statement(int *lastindent,int allow_decl)
       sc_need_slice_rt=TRUE;
       doexpr(TRUE,FALSE,FALSE,FALSE,&dtag,NULL,TRUE);
       needtoken(tTERM);
+      if (sc_last_expr_own_sym!=NULL && sc_last_expr_own_sym->own_mode!=owNONE) {
+        if (own_check_delete(sc_last_expr_own_sym))
+          own_mark_destroyed(sc_last_expr_own_sym);
+      }
       if (sc_last_expr_strict_type==stCLASS && sc_last_expr_class_id>0) {
         class_info_t *dcls=oop_find_class_by_id(sc_last_expr_class_id);
         if (dcls!=NULL && dcls->has_destructor) {
@@ -7107,9 +7203,11 @@ static void compound(int stmt_sameline,int starttok)
       count_stmt++;
     } /* if */
   } /* while */
-  if (lastst!=tRETURN)
+  if (lastst!=tRETURN) {
+    own_scope_cleanup(nestlevel);
     if (nestlevel >= 1 || (curfunc->flags & flagNAKED)==0)
       destructsymbols(&loctab,nestlevel);
+  }
   if (lastst!=tRETURN && lastst!=tGOTO)
     if (nestlevel >= 1 || (curfunc->flags & flagNAKED)==0)
       modstk((int)(declared-save_decl)*sizeof(cell)); /* delete local variable space */
@@ -7281,13 +7379,18 @@ static int doif(void)
   int ifindent;
   int lastst_true;
 
+  void *own_cp;
+
   ifindent=stmtindent;          /* save the indent of the "if" instruction */
   flab1=getlabel();             /* get label number for false branch */
   test(flab1,TEST_THEN,FALSE);  /* get expression, branch to flab1 if false */
+  own_cp=own_checkpoint();
   statement(NULL,FALSE);        /* if true, do a statement */
   if (!matchtoken(tELSE)) {     /* if...else ? */
+    own_merge(own_cp);
     setlabel(flab1);            /* no, simple if..., print false label */
   } else {
+    void *own_cp_after_then;
     lastst_true=lastst;         /* save last statement of the "true" branch */
     /* to avoid the "dangling else" error, we want a warning if the "else"
      * has a lower indent than the matching "if" */
@@ -7296,8 +7399,11 @@ static int doif(void)
     flab2=getlabel();
     if ((lastst!=tRETURN) && (lastst!=tGOTO))
       jumplabel(flab2);         /* "true" branch jumps around "else" clause, unless the "true" branch statement already jumped */
+    own_merge(own_cp);
+    own_cp_after_then=own_checkpoint();
     setlabel(flab1);            /* print false label */
     statement(NULL,FALSE);      /* do "else" clause */
+    own_merge(own_cp_after_then);
     setlabel(flab2);            /* print true label */
     /* if both the "true" branch and the "false" branch ended with the same
      * kind of statement, set the last statement id to that kind, rather than
@@ -7323,7 +7429,12 @@ static int dowhile(void)
    */
   setline(TRUE);
   endlessloop=test(wq[wqEXIT],TEST_DO,FALSE);/* branch to wq[wqEXIT] if false */
-  statement(NULL,FALSE);        /* if so, do a statement */
+  {
+    void *own_cp=own_checkpoint();
+    own_enter_loop();
+    statement(NULL,FALSE);        /* if so, do a statement */
+    own_leave_loop(own_cp);
+  }
   jumplabel(wq[wqLOOP]);        /* and loop to "while" start */
   setlabel(wq[wqEXIT]);         /* exit label */
   delwhile();                   /* delete queue entry */
@@ -7346,7 +7457,12 @@ static int dodo(void)
   addwhile(wq);           /* see "dowhile" for more info */
   top=getlabel();         /* make a label first */
   setlabel(top);          /* loop label */
-  statement(NULL,FALSE);
+  {
+    void *own_cp=own_checkpoint();
+    own_enter_loop();
+    statement(NULL,FALSE);
+    own_leave_loop(own_cp);
+  }
   needtoken(tWHILE);
   setlabel(wq[wqLOOP]);   /* "continue" always jumps to WQLOOP. */
   setline(TRUE);
@@ -7426,7 +7542,12 @@ static int dofor(void)
   stgmark(sENDREORDER);             /* mark end of reversed evaluation */
   stgout(index);
   stgset(FALSE);                    /* stop staging */
-  statement(NULL,FALSE);
+  {
+    void *own_cp=own_checkpoint();
+    own_enter_loop();
+    statement(NULL,FALSE);
+    own_leave_loop(own_cp);
+  }
   jumplabel(wq[wqLOOP]);
   setlabel(wq[wqEXIT]);
   delwhile();
@@ -9426,6 +9547,17 @@ static void doreturn(void)
       error(78);                        /* mix "return;" and "return value;" */
     ident=doexpr(TRUE,FALSE,TRUE,FALSE,&tag,&sym,TRUE);
     needtoken(tTERM);
+    /* Ownership check on returned value (before scope cleanup) */
+    if (sc_last_expr_own_sym!=NULL && sc_last_expr_own_sym->own_mode==owBORROWED) {
+      error(320);
+    } else if (sc_last_expr_own_expr==oexMOVE && sc_last_expr_own_sym!=NULL) {
+      if (own_check_move(sc_last_expr_own_sym))
+        own_mark_moved(sc_last_expr_own_sym);
+    } else if (curfunc!=NULL && curfunc->own_ret==owOWNED &&
+               sc_last_expr_own_expr==oexVAR && sc_last_expr_own_sym!=NULL &&
+               sc_last_expr_own_sym->own_mode==owOWNED) {
+      error(317,curfunc->name);
+    }
     /* see if this function already has a sub type (an array attached) */
     assert(curfunc!=NULL);
     sub=finddepend(curfunc);
@@ -9561,6 +9693,7 @@ static void doreturn(void)
     } /* if */
     rettype|=uRETNONE;                  /* function does not return anything */
   } /* if */
+  own_scope_cleanup(-1);                /* deterministically destroy live owned locals */
   destructsymbols(&loctab,0);           /* call destructor for *all* locals */
   modstk((int)declared*sizeof(cell));   /* end of function, remove *all*
                                          * local variables */
@@ -9620,6 +9753,7 @@ static void doexit(void)
   } /* if */
   ldconst(tag,sALT);
   exporttag(tag);
+  own_scope_cleanup(-1);                /* deterministically destroy live owned locals */
   destructsymbols(&loctab,0);           /* call destructor for *all* locals */
   ffabort(xEXIT);
 }
