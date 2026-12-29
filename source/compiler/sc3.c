@@ -2432,6 +2432,10 @@ static int primary(value *lval)
         lval->is_string=(char)((sym->flags & flagSTRING)!=0);
         lval->strict_type=sym->strict_type;
         lval->class_id=sym->class_id;
+        if (sym->own_mode!=owNONE) {
+          lval->own_expr=oexVAR;
+          lval->own_sym=sym;
+        }
         if (sym->ident==iARRAY || sym->ident==iREFARRAY) {
           address(sym,sPRI);    /* get starting address in primary register */
           return FALSE;         /* return 0 for array (not lvalue) */

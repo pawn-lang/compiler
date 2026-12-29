@@ -151,7 +151,7 @@ static char *own_errmsg[] = {
 /*310*/  "cannot assign a borrowed reference to an owned variable \"%s\"\n",
 /*311*/  "cannot borrow a temporary value; borrow from a named owner\n",
 /*312*/  "cannot use \"%s\": it may have been moved or borrowed on another control-flow path\n",
-/*313*/  "owned resources are not supported for global/static variables (\"%s\"); use explicit delete instead\n",
+/*313*/  "borrowed references cannot be declared as global or static variables (\"%s\")\n",
 /*314*/  "clone() is not defined for this resource type; only json and string can be cloned\n",
 /*315*/  "cannot move \"%s\" out of a loop; bind ownership to a loop-local variable instead\n",
 /*316*/  "ownership annotations on class fields are not yet supported (\"%s\")\n",

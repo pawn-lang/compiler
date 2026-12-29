@@ -2724,6 +2724,12 @@ static void declfuncvar(int fpublic,int fstatic,int fstock,int fconst)
     assert(strlen(str)<=sNAMEMAX);
     strcpy(lbl,str);
     if (try_parse_label_strict_type(lbl,name,&tag,&is_str,&stype,&cid)) {
+      int om=owNONE,omu=FALSE,omc=FALSE;
+      if (own_parse_qualifier(&om,&omu,&omc)) {
+        sc_pending_own_mode=om;
+        sc_pending_own_mut=omu;
+        sc_pending_own_const=omc;
+      }
       sc_pending_string=is_str;
       sc_pending_strict_type=stype;
       sc_pending_class_id=cid;
@@ -3028,6 +3034,7 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
   insert_docstring_separator();         /* see comment in newfunc() */
   filenum=fcurrent;                     /* save file number at the start of the declaration */
   do {
+    int own_mode=owNONE,own_mut=FALSE,own_const=FALSE;
     size=1;                             /* single size (no array) */
     numdim=0;                           /* no dimensions */
     ident=iVARIABLE;
@@ -3045,8 +3052,9 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
       sc_pending_strict_type=stNONE;
       cid=sc_pending_class_id;
       sc_pending_class_id=0;
-      if (sc_pending_own_mode != owNONE)
-        error(313,name);
+      own_mode=sc_pending_own_mode;
+      own_mut=sc_pending_own_mut;
+      own_const=sc_pending_own_const;
       sc_pending_own_mode=owNONE;
       sc_pending_own_mut=FALSE;
       sc_pending_own_const=FALSE;
@@ -3063,10 +3071,8 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
         assert(strlen(str)<=sNAMEMAX);
         strcpy(lbl,str);
         if (try_parse_label_strict_type(lbl,name,&tag,&is_string,&stype,&cid)) {
-          int om=owNONE,omu=FALSE,omc=FALSE;
           got_strict=TRUE;
-          if (own_parse_qualifier(&om,&omu,&omc) && om!=owNONE)
-            error(313,name);
+          own_parse_qualifier(&own_mode,&own_mut,&own_const);
         } else {
           tag=pc_addtag(lbl);
         }
@@ -3098,10 +3104,9 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
         assert(strlen(str)<=sNAMEMAX);
         strcpy(name,str);                 /* save symbol name */
         if (!is_slice) {
-          int om=owNONE,omu=FALSE,omc=FALSE;
           try_parse_colon_strict_type(&tag,&is_string,&stype,&cid);
-          if (stype!=stNONE && own_parse_qualifier(&om,&omu,&omc) && om!=owNONE)
-            error(313,name);
+          if (stype!=stNONE)
+            own_parse_qualifier(&own_mode,&own_mut,&own_const);
         }
       }
     } /* if */
@@ -3127,6 +3132,10 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
         error(56,name);                 /* arrays cannot be public */
       dim[numdim++]=(int)size;
     } /* while */
+    if (own_mode != owNONE && (own_mode == owBORROWED || ident != iVARIABLE)) {
+      error(313,name);
+      own_mode=owNONE;
+    }
     assert(sc_curstates==0);
     sc_curstates=getstates(name);
     if (sc_curstates<0) {
@@ -3367,6 +3376,13 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
       sym->flags|=flagSTRING;
     sym->strict_type=(char)((ident==iVARIABLE) ? stype : stNONE);
     sym->class_id=(ident==iVARIABLE && stype==stCLASS) ? cid : 0;
+    if (own_mode == owOWNED && ident == iVARIABLE) {
+      sym->own_mode=owOWNED;
+      sym->own_mut=0;
+      sym->own_const=0;
+      sym->own_decl_line=fline;
+      sym->own_decl_file=diag_find_file(inpfname);
+    }
     sc_curstates=0;
     if (ispublic)
       sym->usage|=uPUBLIC;
@@ -3566,8 +3582,14 @@ static int declloc(int fstatic)
     sym->strict_type=(char)((ident==iVARIABLE) ? stype : stNONE);
     sym->class_id=(ident==iVARIABLE && stype==stCLASS) ? cid : 0;
     if (own_mode != owNONE) {
-      if (fstatic || ident != iVARIABLE) {
+      if (ident != iVARIABLE || (fstatic && own_mode == owBORROWED)) {
         error(313,name);
+      } else if (fstatic) {
+        sym->own_mode=owOWNED;
+        sym->own_mut=0;
+        sym->own_const=0;
+        sym->own_decl_line=fline;
+        sym->own_decl_file=diag_find_file(inpfname);
       } else {
         own_register(sym, own_mode, own_mut, own_const);
       }

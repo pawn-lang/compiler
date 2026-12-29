@@ -1,10 +1,16 @@
 #include <console>
 
+new g_destroyed: int = 0;
+
 class Box {
 	val: int = 0;
 
 	constructor(v: int) {
 		this.val = v;
+	}
+
+	destructor() {
+		g_destroyed++;
 	}
 
 	Get(): int {
@@ -14,6 +20,24 @@ class Box {
 	Set(v: int) {
 		this.val = v;
 	}
+}
+
+new g_box: Box<owned>;
+new g_json: json<owned> = { nama: "Global", level: 5 };
+new g_str: string<owned> = "HelloGlobal";
+
+stock InitGlobalBox() {
+	g_box = new Box(100);
+	new gr: Box<borrowed> = g_box;
+	assert(gr.Get() == 100);
+}
+
+stock UseGlobalBox() {
+	{
+		new gm: Box<borrowed, mut> = &mut g_box;
+		gm.Set(250);
+	}
+	assert(g_box.Get() == 250);
 }
 
 stock MakeOwnedBox(v: int): Box<owned> {
@@ -86,6 +110,35 @@ main() {
 		new d: Box<owned> = new Box(7);
 		assert(d.Get() == 7);
 		delete d;
+	}
+
+	// 6. Local owned deterministic cleanup at scope exit
+	{
+		new before_cnt: int = g_destroyed;
+		{
+			new loc: Box<owned> = new Box(55);
+			assert(loc.Get() == 55);
+		}
+		assert(g_destroyed == before_cnt + 1);
+	}
+
+	// 7. Global owned persists across function calls (no auto-destroy at scope exit)
+	{
+		new before_glb: int = g_destroyed;
+		InitGlobalBox();
+		assert(g_destroyed == before_glb);
+		UseGlobalBox();
+		assert(g_destroyed == before_glb);
+		assert(g_box.Get() == 250);
+		delete g_box;
+		assert(g_destroyed == before_glb + 1);
+
+		new gl: int = g_json.level;
+		assert(gl == 5);
+		g_json.level = 15;
+		gl = g_json.level;
+		assert(gl == 15);
+		assert(g_str == "HelloGlobal");
 	}
 
 	print("Ownership OK\n");

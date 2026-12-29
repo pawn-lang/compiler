@@ -25,5 +25,11 @@ main() {
 	// 6. Overwrite live owned variable
 	b = new Item();
 
-	#pragma unused v1, mu, d
+	// 7. Static borrowed reference is forbidden
+	static s_bad: Item<borrowed>;
+
+	#pragma unused v1, mu, d, s_bad
 }
+
+// 8. Global borrowed reference is forbidden
+new stock g_bad: Item<borrowed>;

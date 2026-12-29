@@ -86,6 +86,14 @@ static own_entry_t *own_add(symbol *sym)
   memset(e, 0, sizeof(*e));
   e->sym = sym;
   e->state = OWN_ST_LIVE;
+  if (sym != NULL) {
+    e->own_mode = sym->own_mode;
+    e->own_mut = sym->own_mut;
+    e->own_const = sym->own_const;
+    e->scope = (sym->vclass == sLOCAL) ? nestlevel : -1;
+    e->decl_line = sym->own_decl_line;
+    e->decl_file = sym->own_decl_file;
+  }
   return e;
 }
 
@@ -512,8 +520,11 @@ static int own_begin_borrow(symbol *sym, symbol *borrow_var, int is_mut, int dep
       error(318, root->name);
       return FALSE;
     }
-    if (root_e == NULL)
+    if (root_e == NULL) {
       root_e = own_add(root);
+      if (root_e != NULL)
+        root_e->initialized = TRUE;
+    }
     root_e->mut_count = 1;
     root_e->borrow_line = fline;
   } else {
@@ -523,8 +534,11 @@ static int own_begin_borrow(symbol *sym, symbol *borrow_var, int is_mut, int dep
       error(305, root->name, root_e->borrow_line);
       return FALSE;
     }
-    if (root_e == NULL)
+    if (root_e == NULL) {
       root_e = own_add(root);
+      if (root_e != NULL)
+        root_e->initialized = TRUE;
+    }
     root_e->shared_count++;
     if (root_e->borrow_line == 0)
       root_e->borrow_line = fline;

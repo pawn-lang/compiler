@@ -7,5 +7,7 @@ ownership_err.pwn(17) : error 318: cannot mutably access "sh" through a const or
 ownership_err.pwn(20) : error 323: cannot delete borrowed reference "sh"
 ownership_err.pwn(23) : error 317: expected an owned value for "d"; use move() or create a new resource
 ownership_err.pwn(26) : error 309: cannot overwrite owned variable "b" without moving or deleting it first
+ownership_err.pwn(29) : error 313: borrowed references cannot be declared as global or static variables ("s_bad")
+ownership_err.pwn(35) : error 313: borrowed references cannot be declared as global or static variables ("g_bad")
 """
 }
