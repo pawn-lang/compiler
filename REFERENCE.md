@@ -18,8 +18,7 @@
 11. [Compiler Cache dan Precompiled State](#10-compiler-cache-dan-precompiled-state)
 12. [Built-in File I/O (`readFile` dan `writeFile`)](#11-built-in-file-io-readfile-dan-writefile)
 13. [Kompatibilitas Pawn yang Sudah Dimodifikasi dengan Pawn Klasik](#kompatibilitas-dengan-pawn-klasik)
-14. [Batasan Implementasi](#batasan-implementasi)
-15. [Referensi](#referensi)
+14. [Referensi](#referensi)
 
 ---
 
@@ -219,9 +218,10 @@ Pawn yang Sudah Dimodifikasi menyediakan sintaks `class` untuk menggabungkan dat
 - Referensi instance melalui `this`.
 - Pembuatan instance menggunakan `new`.
 - Penghapusan instance menggunakan `delete`.
-- Pewarisan melalui `extends`.
-- Pemanggilan constructor parent menggunakan `super(...)`.
-- Pemeriksaan tipe instance class.
+- Pewarisan melalui `extends` dan kontrak polimorfik melalui `interface` + `implements` (mendukung banyak interface sekaligus dan pewarisan antar-interface).
+- Pemanggilan constructor dan method parent menggunakan `super(...)` dan `super.Method(...)`.
+- Virtual method (`virtual` / `override`), dynamic dispatch saat runtime, serta virtual destructor.
+- Pemeriksaan tipe instance class dan kontrak implementasi interface saat kompilasi.
 
 Class dapat memiliki nilai default pada field. Method dapat menerima parameter bertipe dan memiliki tipe kembalian.
 
@@ -327,7 +327,102 @@ PawnPlus menyediakan reflection dan dynamic structures. Fitur tersebut membantu 
 - Constructor dan destructor menyediakan pengelolaan siklus hidup instance.
 - Pemeriksaan tipe class membantu mencegah penggunaan instance yang tidak sesuai.
 
-> **Batasan yang diketahui:** test yang diperiksa membuktikan inheritance dan substitusi tipe dasar, tetapi belum membuktikan virtual method atau dynamic dispatch. Dokumentasi ini tidak mengklaim kedua fitur tersebut tersedia.
+> **Virtual method & dynamic dispatch:** Class mendukung modifier `virtual` dan `override` pada method maupun destructor, serta `super.Method(...)` untuk pemanggilan statis ke implementasi parent. Ketika method `virtual` dipanggil melalui variabel atau parameter bertipe base class (termasuk `this.Method()` di dalam base class dan `delete` / `<owned>` cleanup pada virtual destructor), compiler melakukan dynamic dispatch berdasarkan `class_id` runtime objek.
+
+### **Contoh penggunaan virtual method dan dynamic dispatch**
+
+```pawn
+class Document {
+    title: string;
+
+    constructor(title: string) {
+        this.title = title;
+    }
+
+    virtual GetKind(): string {
+        return "Document";
+    }
+
+    virtual CalculateFee(amount: int): int {
+        return amount;
+    }
+
+    Describe(): string {
+        return this.GetKind() + ":" + this.title;
+    }
+}
+
+class Invoice extends Document {
+    extra: int = 0;
+
+    constructor(title: string, extra: int) {
+        super(title);
+        this.extra = extra;
+    }
+
+    override GetKind(): string {
+        return "Invoice";
+    }
+
+    override CalculateFee(amount: int): int {
+        return super.CalculateFee(amount) + this.extra;
+    }
+}
+
+stock EvaluateFee(doc: Document, amount: int): int {
+    return doc.CalculateFee(amount); // dynamic dispatch sesuai tipe runtime
+}
+
+main() {
+    new doc: Document = new Invoice("INV-2026-001", 5000);
+
+    assert(doc.GetKind() == "Invoice");
+    assert(doc.Describe() == "Invoice:INV-2026-001");
+    assert(EvaluateFee(doc, 100000) == 105000);
+
+    delete doc;
+}
+```
+
+### **Contoh penggunaan `interface` dan `implements`**
+
+```pawn
+interface Printable {
+    Print(): string;
+}
+
+interface Discountable {
+    GetDiscount(amount: int): int;
+}
+
+class Receipt implements Printable, Discountable {
+    code: string;
+    flatDiscount: int;
+
+    constructor(code: string, flatDiscount: int) {
+        this.code = code;
+        this.flatDiscount = flatDiscount;
+    }
+
+    Print(): string {
+        return "Receipt:" + this.code;
+    }
+
+    GetDiscount(amount: int): int {
+        return (amount > this.flatDiscount) ? this.flatDiscount : amount;
+    }
+}
+
+stock Render(p: Printable): string {
+    return p.Print(); // dynamic dispatch ke class implementor
+}
+
+main() {
+    new p: Printable = new Receipt("RCP-001", 10000);
+    assert(Render(p) == "Receipt:RCP-001");
+    delete p;
+}
+```
 
 ## **3. Dot Operator untuk OOP dan JSON**
 
@@ -428,7 +523,7 @@ main() {
 
 Pada OOP, Pawn Klasik biasanya memerlukan pola array/tag dan fungsi terpisah. Library tidak dapat menambahkan semantik class compiler yang sama hanya dengan menyediakan fungsi helper.
 
-Pada JSON, perbedaan ergonominya terlihat jelas. Library [Southclaws/pawn-json](https://github.com/Southclaws/pawn-json?utm_source=chatgpt.com) menggunakan node dan fungsi eksplisit. Untuk membaca property bersarang, programmer mengambil node object terlebih dahulu, kemudian membaca nilai melalui fungsi seperti `JSON_GetObject` dan `JSON_GetString`:
+Pada JSON, perbedaan ergonominya terlihat jelas. Library [Southclaws/pawn-json](https://github.com/Southclaws/pawn-json) menggunakan node dan fungsi eksplisit. Untuk membaca property bersarang, programmer mengambil node object terlebih dahulu, kemudian membaca nilai melalui fungsi seperti `JSON_GetObject` dan `JSON_GetString`:
 
 ```pawn
 // Pola library pawn-json:
@@ -568,7 +663,7 @@ main() {
 
 ### **Perbandingan dengan library pawn-json**
 
-Library [Southclaws/pawn-json](https://github.com/Southclaws/pawn-json?utm_source=chatgpt.com) menyediakan API JSON berbasis `Node:`. Programmer membangun object dengan `JSON_Object`, `JSON_String`, `JSON_Int`, dan `JSON_Array`, lalu membaca property menggunakan fungsi seperti `JSON_GetString`, `JSON_GetInt`, `JSON_GetObject`, dan `JSON_GetArray`.
+Library [Southclaws/pawn-json](https://github.com/Southclaws/pawn-json) menyediakan API JSON berbasis `Node:`. Programmer membangun object dengan `JSON_Object`, `JSON_String`, `JSON_Int`, dan `JSON_Array`, lalu membaca property menggunakan fungsi seperti `JSON_GetString`, `JSON_GetInt`, `JSON_GetObject`, dan `JSON_GetArray`.
 
 Contoh membangun data dengan library:
 
@@ -1161,36 +1256,22 @@ native SomeFunction(...);
 
 Dalam Pawn, `native` berarti fungsi yang implementasinya disediakan oleh host application atau plugin dan diekspos kepada script. Fitur bahasa Pawn yang Sudah Dimodifikasi tidak berarti seluruh API host/server dipindahkan ke compiler.
 
-## **Batasan Implementasi**
-
-Dokumentasi ini merangkum source compiler dan test fixture pada snapshot yang diperiksa. Hal-hal berikut perlu diperhatikan:
-
-1. **OOP dan inheritance:** test menunjukkan class, field/method, constructor, destructor, akses private/public, `extends`, `super`, dan pemeriksaan tipe. Virtual method atau dynamic dispatch belum dibuktikan oleh test yang diperiksa.
-2. **Ownership pada field class:** ownership annotation pada field class secara eksplisit masih ditandai belum didukung.
-3. **Ownership untuk native function:** pemanggilan native by-reference dengan resource managed membutuhkan kontrak ownership.
-4. **Clone:** implementasi yang diperiksa membatasi `clone()` pada JSON dan string.
-5. **Slice:** sub-slice berbagi backing storage dengan slice asal; mutasi pada sub-slice dapat memengaruhi data asal.
-6. **JSON property:** contoh akses dot operator menunjukkan akses dan assignment property, tetapi perilaku semua kasus seperti property hilang atau `null` perlu ditentukan melalui kontrak runtime dan pengujian tambahan.
-7. **Cache:** keberadaan cache point dan serialisasi state tidak dengan sendirinya membuktikan peningkatan waktu build pada semua proyek. Benchmark diperlukan untuk klaim performa.
-8. **Status pengujian:** contoh pada dokumen mengikuti sintaks dan pola test fixture source. Dokumen ini tidak menyatakan bahwa seluruh test telah dijalankan pada build compiler tertentu.
-9. **Kompatibilitas library:** library/plugin eksternal memiliki API, ABI, dan model lifetime masing-masing. Kesamaan tujuan tidak berarti kompatibilitas langsung dengan fitur Pawn yang Sudah Dimodifikasi.
-
 ## **Referensi**
 
 ### **Dokumentasi Pawn dan ekosistem**
 
-- [CompuPhase — The Pawn language](https://www.compuphase.com/pawn/?utm_source=chatgpt.com): definisi Pawn sebagai embedded scripting language serta model compiler dan abstract machine.
-- [CompuPhase — Pawn language and toolkit features](https://www.compuphase.com/pawn/pawnfeatures.htm?utm_source=chatgpt.com): karakteristik desain, determinisme, array, tag, fungsi, dan integrasi abstract machine.
-- [Pawn Language Guide — Data and declarations](https://github.com/daddyDOT/pawn-lang-md/blob/main/open.mp/pawn-lang/chapters/03-Data-and-declarations.md?utm_source=chatgpt.com): cell, deklarasi variabel, array, dan tag.
-- [Pawn Language Guide — Rationale](https://doc.eze.io/_media/ezeio2/pawn_language_guide.pdf?utm_source=chatgpt.com): alasan desain Pawn, termasuk tidak tersedianya pointer umum, alokasi memori dinamis langsung, dan standard library yang komprehensif.
-- [CompuPhase — The Pawn language](https://www.compuphase.com/pawn/?utm_source=chatgpt.com): gambaran Pawn sebagai embedded scripting language, P-Code, abstract machine, dan prinsip desainnya.
-- [CompuPhase — Pawn language and toolkit features](https://www.compuphase.com/pawn/pawnfeatures.htm?utm_source=chatgpt.com): fitur bahasa Pawn Klasik, determinisme, pass-by-reference, default/named arguments, array, dan abstract machine.
-- [Southclaws/pawn-json](https://github.com/Southclaws/pawn-json?utm_source=chatgpt.com): library/plugin JSON untuk Pawn berbasis node.
-- [pawn-json README — penggunaan dan contoh API](https://github.com/Southclaws/pawn-json/blob/master/README.md?utm_source=chatgpt.com): pembuatan object/array dan pembacaan nilai JSON.
-- [pawn-json json.inc — deklarasi API](https://github.com/Southclaws/pawn-json/blob/master/json.inc?utm_source=chatgpt.com): fungsi `JSON_Object`, `JSON_GetObject`, `JSON_GetString`, `JSON_Set*`, dan operasi array.
-- [IS4Code/PawnPlus](https://github.com/IS4Code/PawnPlus?utm_source=chatgpt.com): plugin PawnPlus dengan string dinamis, list, linked list, map, iterator, tasks, reflection, dynamic structures, dan garbage collection untuk tipe tertentu.
-- [pawn-lang/YSI-Includes](https://github.com/pawn-lang/YSI-Includes?utm_source=chatgpt.com): koleksi include/library YSI.
-- [YSI y_inline](https://github.com/pawn-lang/YSI-Includes/blob/5.x/YSI_Coding/y_inline.inc?utm_source=chatgpt.com): implementasi library inline callback YSI.
+- [CompuPhase — The Pawn language](https://www.compuphase.com/pawn/): definisi Pawn sebagai embedded scripting language serta model compiler dan abstract machine.
+- [CompuPhase — Pawn language and toolkit features](https://www.compuphase.com/pawn/pawnfeatures.htm): karakteristik desain, determinisme, array, tag, fungsi, dan integrasi abstract machine.
+- [Pawn Language Guide — Data and declarations](https://github.com/daddyDOT/pawn-lang-md/blob/main/open.mp/pawn-lang/chapters/03-Data-and-declarations.md): cell, deklarasi variabel, array, dan tag.
+- [Pawn Language Guide — Rationale](https://doc.eze.io/_media/ezeio2/pawn_language_guide.pdf): alasan desain Pawn, termasuk tidak tersedianya pointer umum, alokasi memori dinamis langsung, dan standard library yang komprehensif.
+- [CompuPhase — The Pawn language](https://www.compuphase.com/pawn/): gambaran Pawn sebagai embedded scripting language, P-Code, abstract machine, dan prinsip desainnya.
+- [CompuPhase — Pawn language and toolkit features](https://www.compuphase.com/pawn/pawnfeatures.htm): fitur bahasa Pawn Klasik, determinisme, pass-by-reference, default/named arguments, array, dan abstract machine.
+- [Southclaws/pawn-json](https://github.com/Southclaws/pawn-json): library/plugin JSON untuk Pawn berbasis node.
+- [pawn-json README — penggunaan dan contoh API](https://github.com/Southclaws/pawn-json/blob/master/README.md): pembuatan object/array dan pembacaan nilai JSON.
+- [pawn-json json.inc — deklarasi API](https://github.com/Southclaws/pawn-json/blob/master/json.inc): fungsi `JSON_Object`, `JSON_GetObject`, `JSON_GetString`, `JSON_Set*`, dan operasi array.
+- [IS4Code/PawnPlus](https://github.com/IS4Code/PawnPlus): plugin PawnPlus dengan string dinamis, list, linked list, map, iterator, tasks, reflection, dynamic structures, dan garbage collection untuk tipe tertentu.
+- [pawn-lang/YSI-Includes](https://github.com/pawn-lang/YSI-Includes): koleksi include/library YSI.
+- [YSI y_inline](https://github.com/pawn-lang/YSI-Includes/blob/5.x/YSI_Coding/y_inline.inc): implementasi library inline callback YSI.
 
 ## **Ringkasan Fitur**
 

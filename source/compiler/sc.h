@@ -244,12 +244,19 @@ typedef struct s_class_method {
   char mangled[sNAMEMAX+1];
   int  owner_class_id;
   char is_private;
+  char is_virtual;
+  char is_override;
 } class_method_t;
+
+#define sMAX_CLASS_IFACES 16
 
 typedef struct s_class_info {
   int  id;                    /* 1-based class ID */
   char name[sNAMEMAX+1];
   int  parent_id;             /* 0 if no parent */
+  int  is_interface;          /* TRUE if declared with 'interface' */
+  int  num_ifaces;
+  int  iface_ids[sMAX_CLASS_IFACES];
   int  num_fields;
   class_field_t fields[sMAX_CLASS_FIELDS];
   int  num_methods;
@@ -257,6 +264,7 @@ typedef struct s_class_info {
   int  has_constructor;
   char ctor_mangled[sNAMEMAX+1];
   int  has_destructor;
+  int  dtor_is_virtual;
   char dtor_mangled[sNAMEMAX+1];
 } class_info_t;
 
@@ -1101,6 +1109,11 @@ SC_FUNC class_info_t *oop_find_class_by_id(int id);
 SC_FUNC class_field_t *oop_find_field(class_info_t *cls, const char *name);
 SC_FUNC class_method_t *oop_find_method(class_info_t *cls, const char *name);
 SC_FUNC int oop_is_subclass(int child_id, int parent_id);
+SC_FUNC int oop_get_class_count(void);
+SC_FUNC class_info_t *oop_get_class_at(int idx);
+SC_FUNC symbol *oop_find_dtor(class_info_t *cls);
+SC_FUNC int oop_has_any_dtor(class_info_t *cls);
+SC_FUNC void oop_emit_dtor_call(class_info_t *cls);
 SC_FUNC int plunge_slice_runtime(void);
 SC_FUNC int is_slice_runtime_file(void *f);
 SC_FUNC char *read_slice_runtime_line(unsigned char *line, int num);

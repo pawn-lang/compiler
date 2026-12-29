@@ -97,5 +97,12 @@ main() {
 	assert(len(g_nums) == 20);
 	assert(g_nums[19] == 19);
 
+	// 10. Independent clone of slice and sub-slice (does NOT mutate original)
+	new []cloned = clone(s1[1:4]);
+	assert(len(cloned) == 3 && cloned[0] == 99 && cloned[1] == 3 && cloned[2] == 4);
+	cloned[0] = 777;
+	assert(s1[1] == 99);
+	assert(cloned[0] == 777);
+
 	print("Slice basic OK\n");
 }

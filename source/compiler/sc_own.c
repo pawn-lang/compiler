@@ -385,7 +385,15 @@ SC_FUNC int own_check_clone(symbol *sym)
     return TRUE;
   if (!own_require_readable(sym))
     return FALSE;
-  if (sym->strict_type != stJSON && !(sym->flags & flagSTRING)) {
+  if (sym->strict_type == stCLASS) {
+    class_info_t *cls = oop_find_class_by_id(sym->class_id);
+    if (cls == NULL || cls->is_interface) {
+      error(314);
+      return FALSE;
+    }
+    return TRUE;
+  }
+  if (sym->strict_type != stJSON && !(sym->flags & flagSTRING) && !(sym->flags & flagSLICE)) {
     error(314);
     return FALSE;
   }
@@ -780,7 +788,6 @@ SC_FUNC void own_emit_destroy(symbol *sym)
 {
   value v;
   class_info_t *cls;
-  symbol *dtor;
   if (sym == NULL || !g_active)
     return;
   memset(&v, 0, sizeof(v));
@@ -798,16 +805,12 @@ SC_FUNC void own_emit_destroy(symbol *sym)
     own_emit_rt_call("__str_free", 1);
   } else if (sym->strict_type == stCLASS &&
              (cls = oop_find_class_by_id(sym->class_id)) != NULL &&
-             cls->has_destructor && (dtor = findglb(cls->dtor_mangled, sGLOBAL)) != NULL) {
-    /* Save obj in __oop_push_this, call dtor(obj), restore obj, free heap block */
+             oop_has_any_dtor(cls)) {
+    /* Save obj in __oop_push_this, call dtor(obj) (virtual if overridden), restore obj, free heap block */
     sc_need_slice_rt = TRUE;
     pushreg(sPRI);
     own_call_slice_rt("__oop_push_this", 1); /* returns obj in PRI */
-    pushreg(sPRI);                           /* arg0 'this' for dtor */
-    pushval(sizeof(cell));
-    ffcall(dtor, NULL, 1);
-    if (sc_status != statSKIP)
-      markusage(dtor, uREAD);
+    oop_emit_dtor_call(cls);
     own_call_slice_rt("__oop_pop_this", 0);  /* restores obj in PRI */
     pushreg(sPRI);
     own_emit_rt_call("__rt_heap_free", 1);
@@ -818,17 +821,32 @@ SC_FUNC void own_emit_destroy(symbol *sym)
   }
 }
 
-SC_FUNC void own_emit_clone(int strict_type, int class_id)
+SC_FUNC void own_emit_clone_ex(int strict_type, int class_id, int is_slice, int is_string)
 {
-  (void)class_id;
   if (strict_type == stJSON) {
     sc_need_slice_rt = TRUE;
     sc_need_json_rt = TRUE;
     own_call_slice_rt("__json_clone", 1);
+  } else if (is_slice) {
+    sc_need_slice_rt = TRUE;
+    own_call_slice_rt("__slice_clone", 1);
+  } else if (strict_type == stCLASS) {
+    class_info_t *cls = oop_find_class_by_id(class_id);
+    int cells = (cls != NULL) ? (1 + cls->num_fields) : 1;
+    sc_need_slice_rt = TRUE;
+    ldconst((cell)cells, sPRI);
+    pushreg(sPRI);
+    own_call_slice_rt("__oop_clone", 2);
   } else {
+    (void)is_string;
     sc_need_slice_rt = TRUE;
     own_call_slice_rt("__str_clone", 1);
   }
+}
+
+SC_FUNC void own_emit_clone(int strict_type, int class_id)
+{
+  own_emit_clone_ex(strict_type, class_id, FALSE, strict_type == stSTRING);
 }
 
 SC_FUNC void own_scope_cleanup(int level)

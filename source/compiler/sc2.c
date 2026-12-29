@@ -323,6 +323,15 @@ static const char slice_runtime_src[] =
   "  __rt_mem_set(obj + offset * (cellbits / 8), val);\n"
   "  return obj;\n"
   "}\n"
+  "stock __oop_clone(cells, src) {\n"
+  "  if (src == 0 || cells <= 0) return 0;\n"
+  "  new cb = cellbits / 8;\n"
+  "  new dst = __rt_heap_alloc(cells);\n"
+  "  for (new i = 0; i < cells; i++) {\n"
+  "    __rt_mem_set(dst + i * cb, __rt_mem_get(src + i * cb));\n"
+  "  }\n"
+  "  return dst;\n"
+  "}\n"
   "static stock __oop_ts[64];\n"
   "static stock __oop_tp = 0;\n"
   "stock __oop_push_this(obj) {\n"
@@ -490,6 +499,22 @@ static const char slice_runtime_src[] =
   "    }\n"
   "  }\n"
   "  return n;\n"
+  "}\n"
+  "stock __slice_clone(s) {\n"
+  "  if (s == 0) return 0;\n"
+  "  new cb = cellbits / 8;\n"
+  "  new slen = __rt_mem_get(s + cb);\n"
+  "  new ncap = (slen < 8) ? 8 : slen;\n"
+  "  new ndata = __rt_heap_alloc(ncap);\n"
+  "  new sdata = __rt_mem_get(s);\n"
+  "  for (new i = 0; i < slen; i++) {\n"
+  "    __rt_mem_set(ndata + i * cb, __rt_mem_get(sdata + i * cb));\n"
+  "  }\n"
+  "  new hdr = __rt_heap_alloc(3);\n"
+  "  __rt_mem_set(hdr, ndata);\n"
+  "  __rt_mem_set(hdr + cb, slen);\n"
+  "  __rt_mem_set(hdr + cb * 2, ncap);\n"
+  "  return hdr;\n"
   "}\n"
   "stock __str_from_cstr(cstr) {\n"
   "  if (cstr == 0) return 0;\n"
@@ -802,9 +827,10 @@ static const char *json_runtime_chunks[] = {
   "  return 1;\n"
   "}\n"
   "stock __json_to_str(node) {\n"
-  "  if (node == 0) return 0;\n"
+  "  if (node == 0) return __str_from_cstr(\"\");\n"
   "  new cb = cellbits / 8;\n"
   "  new t = __rt_mem_get(node);\n"
+  "  if (t == 0) return __str_from_cstr(\"\");\n"
   "  if (t == 4) return __rt_mem_get(node + cb);\n"
   "  return __json_stringify(node);\n"
   "}\n",
@@ -1376,9 +1402,8 @@ SC_FUNC int plunge_slice_runtime(void)
   slice_rt_pos = slice_runtime_src;
   json_rt_chunk_idx = sc_need_json_rt ? 0 : -1;
   file_rt_pending = sc_need_file_rt ? TRUE : FALSE;
-  fnumber++;
   fline = 0;
-  fcurrent = fnumber;
+  fcurrent = -2;
   icomment = 0;
   insert_dbgfile(inpfname);
   setfiledirect(inpfname);

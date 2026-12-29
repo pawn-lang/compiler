@@ -129,6 +129,8 @@ static char lastsymbol[sNAMEMAX+1]; /* name of last function/variable */
 static int bitwise_opercount;   /* count of bitwise operators in an expression */
 static int decl_heap=0;
 static int sc_method_has_this=FALSE;
+static class_info_t *sc_vdisp_cls=NULL;
+static const char *sc_vdisp_method=NULL;
 
 /* Function addresses of binary operators for signed operations */
 static void (*op1[17])(void) = {
@@ -1995,6 +1997,10 @@ restart:
           pushreg(sPRI);
           call_slice_rt("__oop_push_this",1);
           sc_method_has_this=TRUE;
+          if (m->is_virtual) {
+            sc_vdisp_cls=cls;
+            sc_vdisp_method=m->name;
+          }
           callfunction(msym,lval1,TRUE);
           lvalue=FALSE;
           cursym=NULL;
@@ -2572,42 +2578,74 @@ static int primary(value *lval)
         return FALSE;
       } /* if (move) */
       if (strcmp(st,"clone")==0 && matchtoken('(')) {
-        char vname[sNAMEMAX+1];
-        symbol *csym;
-        if (!needtoken(tSYMBOL))
-          return FALSE;
-        tokeninfo(&val,&st);
-        assert(strlen(st)<=sNAMEMAX);
-        strcpy(vname,st);
+        value vc={0};
+        int lv=hier14(&vc);
         needtoken(')');
-        csym=findloc(vname);
-        if (csym==NULL)
-          csym=findglb(vname,sSTATEVAR);
-        if (csym==NULL) {
-          error(17,vname);
-          return FALSE;
+        if (vc.own_sym!=NULL) {
+          own_check_clone(vc.own_sym);
+        } else if (vc.strict_type==stCLASS) {
+          class_info_t *ccls=oop_find_class_by_id(vc.class_id);
+          if (ccls==NULL || ccls->is_interface)
+            error(314);
+        } else if (vc.strict_type!=stJSON && !vc.is_string && !vc.is_slice) {
+          error(314);
         }
-        own_check_clone(csym);
-        {
-          value tv={0};
-          tv.sym=csym;
-          tv.ident=csym->ident;
-          if (csym->ident==iVARIABLE || csym->ident==iREFERENCE)
-            rvalue(&tv);
-        }
+        if (lv)
+          rvalue(&vc);
         pushreg(sPRI);
-        own_emit_clone(csym->strict_type,csym->class_id);
+        own_emit_clone_ex(vc.strict_type,vc.class_id,vc.is_slice,vc.is_string);
         clear_value(lval);
         lval->ident=iEXPRESSION;
-        lval->tag=csym->tag;
-        lval->is_string=(char)((csym->flags & flagSTRING)!=0);
-        lval->strict_type=csym->strict_type;
-        lval->class_id=csym->class_id;
+        lval->tag=vc.tag;
+        lval->is_slice=vc.is_slice;
+        lval->is_string=vc.is_string;
+        lval->strict_type=vc.strict_type;
+        lval->class_id=vc.class_id;
         lval->own_expr=oexCLONE;
         lval->own_sym=NULL;
-        markusage(csym,uREAD);
+        if (vc.sym!=NULL)
+          markusage(vc.sym,uREAD);
         return FALSE;
       } /* if (clone) */
+      if (strcmp(st,"super")==0 && matchtoken('.')) {
+        class_info_t *cur_cls=oop_find_class_by_id(sc_cur_class_id);
+        class_info_t *pcls=(cur_cls!=NULL) ? oop_find_class_by_id(cur_cls->parent_id) : NULL;
+        symbol *thissym=findloc("this");
+        char mname[sNAMEMAX+1];
+        class_method_t *pm;
+        symbol *msym;
+        if (pcls==NULL || thissym==NULL || !needtoken(tSYMBOL)) {
+          error(29);
+          return FALSE;
+        }
+        tokeninfo(&val,&st);
+        assert(strlen(st)<=sNAMEMAX);
+        strcpy(mname,st);
+        pm=oop_find_method(pcls,mname);
+        if (pm==NULL) {
+          error(17,mname);
+          return FALSE;
+        }
+        if (pm->is_private && sc_cur_class_id!=pm->owner_class_id)
+          error(95,mname,pcls->name);
+        msym=findglb(pm->mangled,sGLOBAL);
+        if (msym==NULL || !needtoken('(')) {
+          error(17,mname);
+          return FALSE;
+        }
+        sc_need_slice_rt=TRUE;
+        {
+          value tv={0};
+          tv.sym=thissym;
+          tv.ident=iVARIABLE;
+          rvalue(&tv);
+        }
+        pushreg(sPRI);
+        call_slice_rt("__oop_push_this",1);
+        sc_method_has_this=TRUE;
+        callfunction(msym,lval,TRUE);
+        return FALSE;
+      } /* if (super.Method) */
       if (strcmp(st,"super")==0 && matchtoken('(')) {
         class_info_t *cur_cls=oop_find_class_by_id(sc_cur_class_id);
         class_info_t *pcls=(cur_cls!=NULL) ? oop_find_class_by_id(cur_cls->parent_id) : NULL;
@@ -2947,6 +2985,16 @@ static int primary(value *lval)
     cls=oop_find_class(st);
     if (cls==NULL) {
       error(17,st);
+      return FALSE;
+    }
+    if (cls->is_interface) {
+      error(29);
+      if (matchtoken('(')) {
+        while (freading && !matchtoken(')'))
+          lex(&val,&st);
+      }
+      lval->strict_type=stCLASS;
+      lval->class_id=cls->id;
       return FALSE;
     }
     sc_need_slice_rt=TRUE;
@@ -3493,6 +3541,10 @@ static int nesting=0;
     }
   }
   int has_this=FALSE;
+  class_info_t *vdisp_cls=sc_vdisp_cls;
+  const char *vdisp_method=sc_vdisp_method;
+  sc_vdisp_cls=NULL;
+  sc_vdisp_method=NULL;
   stgmark(sSTARTREORDER);
   memset(arglist,ARG_UNHANDLED,sizeof arglist);
   if (sc_method_has_this) {
@@ -4004,15 +4056,98 @@ static int nesting=0;
     for (item = cap_list; item != NULL; item = item->next)
       nargs++;
   }
-  pushval((cell)nargs*sizeof(cell));
-  nest_stkusage++;
   if (sym->is_inline_func) {
     symbol *target_sym = sym->mangled_sym ? sym->mangled_sym : sym;
+    pushval((cell)nargs*sizeof(cell));
+    nest_stkusage++;
     ffcall(target_sym, itoh((ucell)target_sym->addr), nargs);
+  } else if (has_this && vdisp_cls!=NULL && vdisp_method!=NULL) {
+    int sub_ids[sMAX_CLASSES];
+    symbol *sub_syms[sMAX_CLASSES];
+    int sub_cnt=0;
+    int ci, ncls=oop_get_class_count();
+    for (ci=0; ci<ncls; ci++) {
+      class_info_t *sub=oop_get_class_at(ci);
+      if (sub!=NULL && !sub->is_interface && sub->id!=vdisp_cls->id && oop_is_subclass(sub->id,vdisp_cls->id)) {
+        class_method_t *sm=oop_find_method(sub,vdisp_method);
+        if (sm!=NULL) {
+          symbol *ssym=findglb(sm->mangled,sGLOBAL);
+          if (ssym!=NULL && ssym!=sym) {
+            sub_ids[sub_cnt]=sub->id;
+            sub_syms[sub_cnt]=ssym;
+            sub_cnt++;
+          }
+        }
+      }
+    }
+    if (vdisp_cls->is_interface) {
+      if (sub_cnt==0) {
+        pushval((cell)nargs*sizeof(cell));
+        nest_stkusage++;
+        modstk((nargs+1)*(int)sizeof(cell));
+        if (sc_status==statWRITE)
+          error(4,vdisp_method);
+      } else if (sub_cnt==1) {
+        pushval((cell)nargs*sizeof(cell));
+        nest_stkusage++;
+        ffcall(sub_syms[0],NULL,nargs);
+        if (sc_status!=statSKIP)
+          markusage(sub_syms[0],uREAD);
+      } else {
+        int lbl_done=getlabel();
+        dereference();
+        pushreg(sPRI);
+        popreg(sALT);
+        pushval((cell)nargs*sizeof(cell));
+        nest_stkusage++;
+        for (ci=0; ci<sub_cnt-1; ci++) {
+          int lbl_next=getlabel();
+          ldconst((cell)sub_ids[ci],sPRI);
+          ob_eq();
+          jmp_eq0(lbl_next);
+          ffcall(sub_syms[ci],NULL,nargs);
+          if (sc_status!=statSKIP)
+            markusage(sub_syms[ci],uREAD);
+          jumplabel(lbl_done);
+          setlabel(lbl_next);
+        }
+        ffcall(sub_syms[sub_cnt-1],NULL,nargs);
+        if (sc_status!=statSKIP)
+          markusage(sub_syms[sub_cnt-1],uREAD);
+        setlabel(lbl_done);
+      }
+    } else if (sub_cnt>0) {
+      int lbl_done=getlabel();
+      /* PRI holds 'this' from __oop_pop_this; load runtime class_id from [this + 0] */
+      dereference();
+      pushreg(sPRI);
+      popreg(sALT);
+      pushval((cell)nargs*sizeof(cell));
+      nest_stkusage++;
+      for (ci=0; ci<sub_cnt; ci++) {
+        int lbl_next=getlabel();
+        ldconst((cell)sub_ids[ci],sPRI);
+        ob_eq();
+        jmp_eq0(lbl_next);
+        ffcall(sub_syms[ci],NULL,nargs);
+        if (sc_status!=statSKIP)
+          markusage(sub_syms[ci],uREAD);
+        jumplabel(lbl_done);
+        setlabel(lbl_next);
+      }
+      ffcall(sym,NULL,nargs);
+      setlabel(lbl_done);
+    } else {
+      pushval((cell)nargs*sizeof(cell));
+      nest_stkusage++;
+      ffcall(sym,NULL,nargs);
+    }
   } else {
+    pushval((cell)nargs*sizeof(cell));
+    nest_stkusage++;
     ffcall(sym, NULL, nargs);
   }
-  if (sc_status!=statSKIP) {
+  if (sc_status!=statSKIP && !(vdisp_cls!=NULL && vdisp_cls->is_interface)) {
     markusage(sym,uREAD);       /* do not mark as "used" when this call itself is skipped */
     if (sym->mangled_sym != NULL)
       markusage(sym->mangled_sym, uREAD);
