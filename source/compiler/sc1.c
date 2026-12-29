@@ -901,6 +901,7 @@ int pc_compile(int argc, char *argv[])
   sc_parsenum=0;
   sc_need_slice_rt=FALSE;
   sc_need_json_rt=FALSE;
+  sc_need_file_rt=FALSE;
   oop_reset_classes();
   inpfmark=pc_getpossrc(inpf_org);
   do {
@@ -3612,6 +3613,21 @@ static int declloc(int fstatic)
             cid=sc_last_expr_class_id;
             sym->strict_type=stCLASS;
             sym->class_id=cid;
+          } else if (sc_last_expr_is_file_read && stype==stJSON) {
+            symbol *rtsym=findglb("__file_parse_auto",sGLOBAL);
+            sc_need_slice_rt=TRUE;
+            sc_need_json_rt=TRUE;
+            pushreg(sPRI);
+            pushval(sizeof(cell));
+            if (rtsym!=NULL && rtsym->ident==iFUNCTN) {
+              ffcall(rtsym,NULL,1);
+              if (sc_status!=statSKIP)
+                markusage(rtsym,uREAD);
+            }
+            sc_last_expr_strict_type=stJSON;
+            sc_last_expr_is_string=FALSE;
+            sc_last_expr_own_expr=oexFRESH;
+            sc_last_expr_own_sym=NULL;
           } else if (sc_last_expr_is_json_elem && stype>=stINT && stype<=stSTRING) {
             emit_json_unbox(stype);
           } else if (stype>=stINT) {
@@ -9594,7 +9610,22 @@ static void doreturn(void)
     } /* if */
     rettype|=uRETVALUE;                 /* function returns a value */
     /* check tagname with function tagname */
-    if (sc_last_expr_is_json_elem && curfunc->strict_type>=stINT && curfunc->strict_type<=stSTRING) {
+    if (sc_last_expr_is_file_read && curfunc->strict_type==stJSON) {
+      symbol *rtsym=findglb("__file_parse_auto",sGLOBAL);
+      sc_need_slice_rt=TRUE;
+      sc_need_json_rt=TRUE;
+      pushreg(sPRI);
+      pushval(sizeof(cell));
+      if (rtsym!=NULL && rtsym->ident==iFUNCTN) {
+        ffcall(rtsym,NULL,1);
+        if (sc_status!=statSKIP)
+          markusage(rtsym,uREAD);
+      }
+      sc_last_expr_strict_type=stJSON;
+      sc_last_expr_is_string=FALSE;
+      sc_last_expr_own_expr=oexFRESH;
+      sc_last_expr_own_sym=NULL;
+    } else if (sc_last_expr_is_json_elem && curfunc->strict_type>=stINT && curfunc->strict_type<=stSTRING) {
       emit_json_unbox(curfunc->strict_type);
     } else if (curfunc->strict_type>=stINT) {
       check_strict_type_ex(curfunc->strict_type,curfunc->class_id,sc_last_expr_strict_type,sc_last_expr_class_id,tag,ident,sc_last_expr_is_string);

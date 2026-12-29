@@ -366,6 +366,7 @@ typedef struct s_value {
   char is_string;       /* TRUE if expression is a dynamic string */
   char strict_type;     /* strict type of expression (stNONE..stCLASS) */
   char is_json_elem;    /* TRUE if expression is a JSON element access (auto-unboxable) */
+  char is_file_read;    /* TRUE if expression is readFile(...) (auto-parseable to json) */
   int  class_id;        /* class ID when strict_type == stCLASS */
   char own_expr;        /* oexNONE..oexVAR */
   struct s_symbol *own_sym; /* source symbol of move/clone/borrow */
@@ -1075,11 +1076,13 @@ SC_VDECL int emit_flags;
 SC_VDECL int emit_stgbuf_idx;
 SC_VDECL int sc_need_slice_rt;
 SC_VDECL int sc_need_json_rt;
+SC_VDECL int sc_need_file_rt;
 SC_VDECL int sc_slice_rt_injected;
 SC_VDECL int sc_last_expr_ident;
 SC_VDECL int sc_last_expr_is_string;
 SC_VDECL int sc_last_expr_strict_type;
 SC_VDECL int sc_last_expr_is_json_elem;
+SC_VDECL int sc_last_expr_is_file_read;
 SC_VDECL int sc_last_expr_class_id;
 SC_VDECL int sc_last_expr_own_expr;
 SC_VDECL symbol *sc_last_expr_own_sym;

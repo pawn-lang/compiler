@@ -16,9 +16,10 @@
 9. [Nested Inline Function dan Scope Capture](#8-nested-inline-function-dan-scope-capture)
 10. [Modern Compiler Diagnostics](#9-modern-compiler-diagnostics)
 11. [Compiler Cache dan Precompiled State](#10-compiler-cache-dan-precompiled-state)
-12. [Kompatibilitas Pawn yang Sudah Dimodifikasi dengan Pawn Klasik](#kompatibilitas-dengan-pawn-klasik)
-13. [Batasan Implementasi](#batasan-implementasi)
-14. [Referensi](#referensi)
+12. [Built-in File I/O (`readFile` dan `writeFile`)](#11-built-in-file-io-readfile-dan-writefile)
+13. [Kompatibilitas Pawn yang Sudah Dimodifikasi dengan Pawn Klasik](#kompatibilitas-dengan-pawn-klasik)
+14. [Batasan Implementasi](#batasan-implementasi)
+15. [Referensi](#referensi)
 
 ---
 
@@ -95,6 +96,7 @@ Pengembangan ini menambahkan sejumlah kemampuan yang dikenali langsung oleh comp
 - Nested Inline Function dan Scope Capture.
 - Modern Compiler Diagnostics.
 - Compiler Cache dan Precompiled State.
+- Built-in File I/O (`readFile` dan `writeFile`).
 
 Perbedaan pentingnya terletak pada lapisan implementasi. Sebagian kebutuhan yang sebelumnya ditangani dengan pola array, fungsi, atau library kini memperoleh dukungan sintaks dan pemeriksaan di compiler. Contohnya, Pawn Klasik dapat menyusun data menggunakan array dan fungsi terpisah, sedangkan Pawn yang Sudah Dimodifikasi menyediakan deklarasi `class` dengan field dan method. Keduanya tidak boleh dianggap sebagai sintaks atau mekanisme yang sama.
 
@@ -1064,6 +1066,61 @@ Library Pawn biasanya berfokus pada kemampuan yang digunakan oleh script saat ru
 - Menyediakan fondasi untuk incremental compilation.
 - Status cache dapat ditampilkan dalam ringkasan diagnostik atau build.
 
+## **11. Built-in File I/O (`readFile` dan `writeFile`)**
+
+### **Penjelasan**
+
+Pawn yang Sudah Dimodifikasi menyediakan operasi baca/tulis file bawaan bahasa melalui `readFile(path)` dan `writeFile(path, content)` tanpa perlu `#include <file>` atau library/plugin eksternal.
+
+- **`readFile(path)`** membaca seluruh isi file menjadi `string` dinamis (mengembalikan `""` jika file tidak ditemukan).
+  - **Auto-parse JSON & `.env` menjadi object:** jika hasil `readFile(...)` langsung disimpan ke variabel bertipe `json` (termasuk `json<owned>`), dikembalikan dari fungsi bertipe `: json`, atau dikirim ke parameter `: json`, compiler otomatis mem-parse isi file:
+    - File JSON (`{...}` / `[...]`) di-parse menjadi object/array `json`.
+    - File `.env` (`KEY=VALUE`, mendukung komentar `#`, prefix `export `, string kutip `"..."`/`'...'`, serta nilai `int`, `float`, `bool`, `null`) otomatis di-parse menjadi object `json` sehingga bisa diakses langsung via dot operator (`env.PORT`, `env.APP_ENV`, `env["DB_HOST"]`).
+  - **Teks bebas (`.txt`, `.ini`, `.csv`, atau `.env` mentah):** jika disimpan ke `string` atau `any`, hasil tetap berupa string mentah apa adanya.
+- **`writeFile(path, content)`** menulis konten ke file dan mengembalikan `bool` (`true` jika berhasil, `false` jika gagal membuka file):
+  - Menerima `json` (otomatis di-serialize melalui `json_stringify`), `string`, string literal / array karakter, maupun nilai primitif (`int`, `float`, `bool`).
+- Di balik layar, runtime compiler memanfaatkan native standar AMX/SA-MP (`fopen`, `fread`, `fwrite`, `fclose`) melalui alias internal agar 100% kompatibel dengan SA-MP, open.mp, maupun AMX standar tanpa bentrok simbol dengan `<file>` / `<a_samp>`.
+
+### **Contoh penggunaan: JSON, `.env`, dan `.txt`**
+
+```pawn
+main() {
+    // 1. Menulis dan membaca file JSON secara langsung
+    new payload: json = {
+        app: "InventoryService",
+        port: 8080,
+        debug: true
+    };
+    writeFile("data.json", payload);
+
+    new jsonData: json = readFile("data.json");
+    new appName: string = jsonData.app;
+    new port: int = jsonData.port;
+    assert(appName == "InventoryService");
+    assert(port == 8080);
+
+    // 2. Membaca file .env otomatis menjadi object
+    writeFile(".env", "# Konfigurasi\nAPP_ENV=production\nPORT=8080\nDEBUG=true\n");
+    new env: json = readFile(".env");
+    new mode: string = env.APP_ENV;
+    new envPort: int = env.PORT;
+    new isDebug: bool = env.DEBUG;
+    assert(mode == "production");
+    assert(envPort == 8080);
+    assert(isDebug == true);
+
+    // 3. Membaca file teks biasa (.txt) sebagai string mentah
+    writeFile("notes.txt", "Catatan harian");
+    new notes: string = readFile("notes.txt");
+}
+```
+
+### **Manfaat**
+
+- Tidak bergantung pada library/plugin eksternal atau boilerplate `fopen`/`fread`/`fclose` manual.
+- Bekerja langsung untuk file `.json`, `.env`, `.txt`, `.cfg`, dan format teks lainnya.
+- Terintegrasi langsung dengan tipe `json`, `string`, `any`, dan `<owned>`.
+
 ## **Kompatibilitas Pawn yang Sudah Dimodifikasi dengan Pawn Klasik**
 
 Salah satu prinsip Pawn yang Sudah Dimodifikasi adalah fitur modern tidak harus memaksa seluruh proyek lama untuk ditulis ulang.
@@ -1149,5 +1206,6 @@ Dokumentasi ini merangkum source compiler dan test fixture pada snapshot yang di
 | Nested Inline         | Helper lokal                | Organisasi fungsi kecil                        |
 | Modern Diagnostics    | Error dan warning           | Debugging dan integrasi tooling                |
 | Compiler Cache        | Snapshot state compiler     | Potensi kompilasi ulang lebih efisien          |
+| Built-in File I/O     | `readFile` & `writeFile`    | Baca/tulis JSON, `.env`, `.txt` tanpa library  |
 
 Pawn yang Sudah Dimodifikasi memperluas pengalaman menulis Pawn dengan fitur bahasa modern, sambil tetap menyediakan jalur untuk mempertahankan kode dan pola kerja Pawn Klasik.

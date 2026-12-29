@@ -1,0 +1,6 @@
+{
+  'test_type': 'runtime',
+  'output': """File IO OK
+file_io_basic.amx returns 0""",
+  'should_fail': False
+}

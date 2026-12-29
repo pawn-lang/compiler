@@ -182,6 +182,7 @@ if(BUILD_TESTING)
     ../amx/amxaux.h
     ../amx/amxcons.c
     ../amx/amxcore.c
+    ../amx/amxfile.c
   )
   if(UNIX)
     set(PAWNRUNS_SRCS

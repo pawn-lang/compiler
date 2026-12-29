@@ -878,6 +878,7 @@ SC_FUNC int expression(cell *val,int *tag,symbol **symptr,int chkfuncresult)
   sc_last_expr_is_string=lval.is_string;
   sc_last_expr_strict_type=lval.strict_type;
   sc_last_expr_is_json_elem=lval.is_json_elem;
+  sc_last_expr_is_file_read=lval.is_file_read;
   sc_last_expr_class_id=lval.class_id;
   sc_last_expr_own_expr=lval.own_expr;
   sc_last_expr_own_sym=lval.own_sym;
@@ -1260,7 +1261,16 @@ static int hier14(value *lval1)
       pushreg(sPRI);
       call_slice_rt("__str_from_cstr",1);
     } else if (lval3.strict_type>=stINT) {
-      if (lval2.is_json_elem && lval3.strict_type<=stSTRING) {
+      if (lval2.is_file_read && lval3.strict_type==stJSON) {
+        sc_need_slice_rt=TRUE;
+        sc_need_json_rt=TRUE;
+        pushreg(sPRI);
+        call_slice_rt("__file_parse_auto",1);
+        lval2.strict_type=stJSON;
+        lval2.is_string=FALSE;
+        lval2.own_expr=oexFRESH;
+        lval2.own_sym=NULL;
+      } else if (lval2.is_json_elem && lval3.strict_type<=stSTRING) {
         emit_json_unbox_sc3(lval3.strict_type);
       } else {
         check_strict_type_ex(lval3.strict_type,lval3.class_id,lval2.strict_type,lval2.class_id,lval2.tag,lval2.ident,lval2.is_string);
@@ -2635,6 +2645,106 @@ static int primary(value *lval)
         lval->is_json_elem=TRUE;
         return FALSE;
       } /* if */
+      if (strcmp(st,"readFile")==0 && matchtoken('(')) {
+        value vp={0};
+        int lv;
+        sc_need_slice_rt=TRUE;
+        sc_need_file_rt=TRUE;
+        lv=hier14(&vp);
+        needtoken(')');
+        if (vp.own_sym!=NULL && vp.own_sym->own_mode!=owNONE)
+          own_check_read(vp.own_sym);
+        if (vp.is_string) {
+          if (lv)
+            rvalue(&vp);
+          pushreg(sPRI);
+          call_slice_rt("__str_cstr",1);
+        } else if (vp.strict_type==stJSON) {
+          sc_need_json_rt=TRUE;
+          if (lv)
+            rvalue(&vp);
+          pushreg(sPRI);
+          call_slice_rt("__json_to_str",1);
+          pushreg(sPRI);
+          call_slice_rt("__str_cstr",1);
+        } else if (vp.ident!=iARRAY && vp.ident!=iREFARRAY) {
+          error(35,1);
+        }
+        pushreg(sPRI);
+        call_slice_rt("__file_read",1);
+        clear_value(lval);
+        lval->ident=iEXPRESSION;
+        lval->tag=0;
+        lval->is_string=TRUE;
+        lval->strict_type=stSTRING;
+        lval->is_file_read=TRUE;
+        lval->own_expr=oexFRESH;
+        lval->own_sym=NULL;
+        pc_sideeffect=TRUE;
+        return FALSE;
+      } /* if */
+      if (strcmp(st,"writeFile")==0 && matchtoken('(')) {
+        value vp={0}, vc={0};
+        int lvp, lvc;
+        sc_need_slice_rt=TRUE;
+        sc_need_file_rt=TRUE;
+        lvp=hier14(&vp);
+        if (vp.own_sym!=NULL && vp.own_sym->own_mode!=owNONE)
+          own_check_read(vp.own_sym);
+        if (vp.is_string) {
+          if (lvp)
+            rvalue(&vp);
+          pushreg(sPRI);
+          call_slice_rt("__str_cstr",1);
+        } else if (vp.strict_type==stJSON) {
+          sc_need_json_rt=TRUE;
+          if (lvp)
+            rvalue(&vp);
+          pushreg(sPRI);
+          call_slice_rt("__json_to_str",1);
+          pushreg(sPRI);
+          call_slice_rt("__str_cstr",1);
+        } else if (vp.ident!=iARRAY && vp.ident!=iREFARRAY) {
+          error(35,1);
+        }
+        pushreg(sPRI);
+        needtoken(',');
+        lvc=hier14(&vc);
+        needtoken(')');
+        if (vc.own_sym!=NULL && vc.own_sym->own_mode!=owNONE)
+          own_check_read(vc.own_sym);
+        if (vc.strict_type==stJSON) {
+          sc_need_json_rt=TRUE;
+          if (lvc)
+            rvalue(&vc);
+          pushreg(sPRI);
+          call_slice_rt("__json_stringify",1);
+          pushreg(sPRI);
+          call_slice_rt("__str_cstr",1);
+        } else if (vc.is_string) {
+          if (lvc)
+            rvalue(&vc);
+          pushreg(sPRI);
+          call_slice_rt("__str_cstr",1);
+        } else if (vc.ident!=iARRAY && vc.ident!=iREFARRAY) {
+          sc_need_json_rt=TRUE;
+          if (lvc)
+            rvalue(&vc);
+          emit_json_wrap(&vc);
+          pushreg(sPRI);
+          call_slice_rt("__json_stringify",1);
+          pushreg(sPRI);
+          call_slice_rt("__str_cstr",1);
+        }
+        pushreg(sPRI);
+        call_slice_rt("__file_write",2);
+        clear_value(lval);
+        lval->ident=iEXPRESSION;
+        lval->tag=pc_addtag("bool");
+        lval->strict_type=stBOOL;
+        pc_sideeffect=TRUE;
+        return FALSE;
+      } /* if */
       if (strcmp(st,"json_stringify")==0 && matchtoken('(')) {
         value vj={0};
         sc_need_slice_rt=TRUE;
@@ -3073,6 +3183,7 @@ static void clear_value(value *lval)
   lval->is_string=FALSE;
   lval->strict_type=stNONE;
   lval->is_json_elem=FALSE;
+  lval->is_file_read=FALSE;
   lval->class_id=0;
   lval->own_expr=oexNONE;
   lval->own_sym=NULL;
@@ -3602,7 +3713,16 @@ static int nesting=0;
               error(35,argidx+1); /* argument type mismatch */
             if (lvalue && lval.ident!=iARRAY && lval.ident!=iREFARRAY)
               rvalue(&lval);      /* get value (direct or indirect) */
-            if (lval.is_json_elem && arg[argidx].strict_type<=stSTRING)
+            if (lval.is_file_read && arg[argidx].strict_type==stJSON) {
+              sc_need_slice_rt=TRUE;
+              sc_need_json_rt=TRUE;
+              pushreg(sPRI);
+              call_slice_rt("__file_parse_auto",1);
+              lval.strict_type=stJSON;
+              lval.is_string=FALSE;
+              lval.own_expr=oexFRESH;
+              lval.own_sym=NULL;
+            } else if (lval.is_json_elem && arg[argidx].strict_type<=stSTRING)
               emit_json_unbox_sc3(arg[argidx].strict_type);
             else
               check_strict_type_ex(arg[argidx].strict_type,arg[argidx].class_id,lval.strict_type,lval.class_id,lval.tag,lval.ident,lval.is_string);
