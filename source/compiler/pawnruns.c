@@ -28,6 +28,7 @@ int main(int argc,char *argv[])
 {
   extern AMX_NATIVE_INFO console_Natives[];
   extern AMX_NATIVE_INFO core_Natives[];
+  extern int AMXEXPORT amx_FileInit(AMX *amx);
 
   AMX amx;
   cell ret = 0;
@@ -41,6 +42,7 @@ int main(int argc,char *argv[])
     ErrorExit(&amx, err);
 
   amx_Register(&amx, console_Natives, -1);
+  amx_FileInit(&amx);
   err = amx_Register(&amx, core_Natives, -1);
   if (err != AMX_ERR_NONE)
     ErrorExit(&amx, err);

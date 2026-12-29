@@ -1099,6 +1099,117 @@ static const char *json_runtime_chunks[] = {
   "stock __json_parse(s) {\n"
   "  if (s == 0) return __json_null();\n"
   "  return __json_parse_cstr(__str_cstr(s));\n"
+  "}\n"
+  "stock __env_make_val(buf, vlen, quoted) {\n"
+  "  if (quoted != 0 || vlen == 0) return __json_str(__json_str_from_buf(buf, vlen));\n"
+  "  new cb = cellbits / 8;\n"
+  "  if (vlen == 4 && __rt_mem_get(buf) == 't' && __rt_mem_get(buf + cb) == 'r' && __rt_mem_get(buf + cb * 2) == 'u' && __rt_mem_get(buf + cb * 3) == 'e') return __json_bool(1);\n"
+  "  if (vlen == 5 && __rt_mem_get(buf) == 'f' && __rt_mem_get(buf + cb) == 'a' && __rt_mem_get(buf + cb * 2) == 'l' && __rt_mem_get(buf + cb * 3) == 's' && __rt_mem_get(buf + cb * 4) == 'e') return __json_bool(0);\n"
+  "  if (vlen == 4 && __rt_mem_get(buf) == 'n' && __rt_mem_get(buf + cb) == 'u' && __rt_mem_get(buf + cb * 2) == 'l' && __rt_mem_get(buf + cb * 3) == 'l') return __json_null();\n"
+  "  new i = 0, neg = 0, has_dot = 0, has_dig = 0, has_fdig = 0, ok = 1;\n"
+  "  new ipart = 0, fnum = 0, fden = 1;\n"
+  "  if (__rt_mem_get(buf) == '-') { neg = 1; i = 1; }\n"
+  "  for (; i < vlen; i++) {\n"
+  "    new ch = __rt_mem_get(buf + i * cb);\n"
+  "    if (ch >= '0' && ch <= '9') {\n"
+  "      if (!has_dot) { has_dig = 1; ipart = ipart * 10 + (ch - '0'); }\n"
+  "      else { has_fdig = 1; if (fden < 1000000) { fnum = fnum * 10 + (ch - '0'); fden = fden * 10; } }\n"
+  "    } else if (ch == '.' && !has_dot && has_dig) {\n"
+  "      has_dot = 1;\n"
+  "    } else {\n"
+  "      ok = 0; break;\n"
+  "    }\n"
+  "  }\n"
+  "  if (ok && has_dig && (!has_dot || has_fdig)) {\n"
+  "    if (has_dot) return __json_float(__json_make_float(neg, ipart, fnum, fden));\n"
+  "    return __json_int(neg ? -ipart : ipart);\n"
+  "  }\n"
+  "  return __json_str(__json_str_from_buf(buf, vlen));\n"
+  "}\n"
+  "stock __env_parse_cstr(cs) {\n"
+  "  new cb = cellbits / 8;\n"
+  "  new obj = __json_obj_new();\n"
+  "  if (cs == 0) return obj;\n"
+  "  new buf = __rt_heap_alloc(512);\n"
+  "  new p = 0;\n"
+  "  for (;;) {\n"
+  "    new c = __rt_mem_get(cs + p * cb);\n"
+  "    while (c == ' ' || c == '\\t' || c == '\\r' || c == '\\n') { p++; c = __rt_mem_get(cs + p * cb); }\n"
+  "    if (c == 0) break;\n"
+  "    if (c == '#') {\n"
+  "      while (c != 0 && c != '\\n') { p++; c = __rt_mem_get(cs + p * cb); }\n"
+  "      continue;\n"
+  "    }\n"
+  "    if (c == 'e' && __rt_mem_get(cs + (p + 1) * cb) == 'x' && __rt_mem_get(cs + (p + 2) * cb) == 'p' && __rt_mem_get(cs + (p + 3) * cb) == 'o' && __rt_mem_get(cs + (p + 4) * cb) == 'r' && __rt_mem_get(cs + (p + 5) * cb) == 't' && (__rt_mem_get(cs + (p + 6) * cb) == ' ' || __rt_mem_get(cs + (p + 6) * cb) == '\\t')) {\n"
+  "      p += 7;\n"
+  "      c = __rt_mem_get(cs + p * cb);\n"
+  "      while (c == ' ' || c == '\\t') { p++; c = __rt_mem_get(cs + p * cb); }\n"
+  "    }\n"
+  "    new klen = 0;\n"
+  "    while (c != 0 && c != '=' && c != '\\n' && c != '\\r') {\n"
+  "      if (klen < 511) { __rt_mem_set(buf + klen * cb, c); klen++; }\n"
+  "      p++; c = __rt_mem_get(cs + p * cb);\n"
+  "    }\n"
+  "    while (klen > 0 && (__rt_mem_get(buf + (klen - 1) * cb) == ' ' || __rt_mem_get(buf + (klen - 1) * cb) == '\\t')) klen--;\n"
+  "    if (c != '=' || klen == 0) {\n"
+  "      while (c != 0 && c != '\\n') { p++; c = __rt_mem_get(cs + p * cb); }\n"
+  "      continue;\n"
+  "    }\n"
+  "    new kstr = __json_str_from_buf(buf, klen);\n"
+  "    p++; c = __rt_mem_get(cs + p * cb);\n"
+  "    while (c == ' ' || c == '\\t') { p++; c = __rt_mem_get(cs + p * cb); }\n"
+  "    new vlen = 0, quoted = 0;\n"
+  "    if (c == '\"' || c == '\\'') {\n"
+  "      new q = c; quoted = 1; p++; c = __rt_mem_get(cs + p * cb);\n"
+  "      while (c != 0 && c != q) {\n"
+  "        if (q == '\"' && c == '\\\\') {\n"
+  "          p++; c = __rt_mem_get(cs + p * cb);\n"
+  "          if (c == 'n') c = '\\n'; else if (c == 'r') c = '\\r'; else if (c == 't') c = '\\t';\n"
+  "        }\n"
+  "        if (vlen < 511) { __rt_mem_set(buf + vlen * cb, c); vlen++; }\n"
+  "        p++; c = __rt_mem_get(cs + p * cb);\n"
+  "      }\n"
+  "      if (c == q) { p++; c = __rt_mem_get(cs + p * cb); }\n"
+  "      while (c != 0 && c != '\\n') { p++; c = __rt_mem_get(cs + p * cb); }\n"
+  "    } else {\n"
+  "      while (c != 0 && c != '\\n' && c != '\\r') {\n"
+  "        if (c == '#' && vlen > 0 && (__rt_mem_get(buf + (vlen - 1) * cb) == ' ' || __rt_mem_get(buf + (vlen - 1) * cb) == '\\t')) {\n"
+  "          while (c != 0 && c != '\\n') { p++; c = __rt_mem_get(cs + p * cb); }\n"
+  "          break;\n"
+  "        }\n"
+  "        if (vlen < 511) { __rt_mem_set(buf + vlen * cb, c); vlen++; }\n"
+  "        p++; c = __rt_mem_get(cs + p * cb);\n"
+  "      }\n"
+  "      while (vlen > 0 && (__rt_mem_get(buf + (vlen - 1) * cb) == ' ' || __rt_mem_get(buf + (vlen - 1) * cb) == '\\t')) vlen--;\n"
+  "    }\n"
+  "    __json_obj_set(__env_make_val(buf, vlen, quoted), kstr, obj);\n"
+  "  }\n"
+  "  return obj;\n"
+  "}\n"
+  "stock __file_parse_auto(s) {\n"
+  "  if (s == 0) return __json_obj_new();\n"
+  "  new cs = __str_cstr(s);\n"
+  "  new cb = cellbits / 8;\n"
+  "  new p = 0;\n"
+  "  new c = __rt_mem_get(cs);\n"
+  "  while (c == ' ' || c == '\\t' || c == '\\r' || c == '\\n') { p++; c = __rt_mem_get(cs + p * cb); }\n"
+  "  if (c == 0) return __json_obj_new();\n"
+  "  if (c == '{' || c == '[') return __json_parse_cstr(cs);\n"
+  "  new q = p, has_eq = 0, first_c = c;\n"
+  "  for (;;) {\n"
+  "    new ch = __rt_mem_get(cs + q * cb);\n"
+  "    while (ch == ' ' || ch == '\\t' || ch == '\\r' || ch == '\\n') { q++; ch = __rt_mem_get(cs + q * cb); }\n"
+  "    if (ch == 0) break;\n"
+  "    if (ch == '#') { while (ch != 0 && ch != '\\n') { q++; ch = __rt_mem_get(cs + q * cb); } continue; }\n"
+  "    while (ch != 0 && ch != '\\n' && ch != '\\r') {\n"
+  "      if (ch == '=') { has_eq = 1; break; }\n"
+  "      q++; ch = __rt_mem_get(cs + q * cb);\n"
+  "    }\n"
+  "    if (has_eq) break;\n"
+  "  }\n"
+  "  if (has_eq) return __env_parse_cstr(cs);\n"
+  "  if (first_c == '#') return __json_obj_new();\n"
+  "  return __json_parse_cstr(cs);\n"
   "}\n",
 
   /* Chunk 4: deterministic destroy and deep clone */
@@ -1157,8 +1268,52 @@ static const char *json_runtime_chunks[] = {
   NULL
 };
 
+static const char file_runtime_src[] =
+  "native __rt_fopen(const name[], mode = 0) = fopen;\n"
+  "native __rt_fclose(handle) = fclose;\n"
+  "native __rt_fwrite(handle, const string[]) = fwrite;\n"
+  "native __rt_fread(handle, string[], size = sizeof string, bool:pack = false) = fread;\n"
+  "stock __file_append_buf(const buf[], a) {\n"
+  "  new cb = cellbits / 8;\n"
+  "  new alen = (a == 0) ? 0 : __rt_mem_get(a + cb);\n"
+  "  new blen = 0;\n"
+  "  while (buf[blen] != 0) blen++;\n"
+  "  if (blen == 0) return a;\n"
+  "  new nlen = alen + blen;\n"
+  "  new ncap = (nlen < 8) ? 8 : nlen;\n"
+  "  new ndata = __rt_heap_alloc(ncap + 1);\n"
+  "  new adata = (a == 0) ? 0 : __rt_mem_get(a);\n"
+  "  for (new i = 0; i < alen; i++) __rt_mem_set(ndata + i * cb, __rt_mem_get(adata + i * cb));\n"
+  "  for (new j = 0; j < blen; j++) __rt_mem_set(ndata + (alen + j) * cb, buf[j]);\n"
+  "  __rt_mem_set(ndata + nlen * cb, 0);\n"
+  "  new hdr = __rt_heap_alloc(3);\n"
+  "  __rt_mem_set(hdr, ndata);\n"
+  "  __rt_mem_set(hdr + cb, nlen);\n"
+  "  __rt_mem_set(hdr + cb * 2, ncap);\n"
+  "  return hdr;\n"
+  "}\n"
+  "stock __file_read(const path[]) {\n"
+  "  new f = __rt_fopen(path, 0);\n"
+  "  if (f == 0) return __str_from_cstr(\"\");\n"
+  "  new res = __str_from_cstr(\"\");\n"
+  "  new buf[256];\n"
+  "  while (__rt_fread(f, buf, sizeof(buf), false) > 0) {\n"
+  "    res = __file_append_buf(buf, res);\n"
+  "  }\n"
+  "  __rt_fclose(f);\n"
+  "  return res;\n"
+  "}\n"
+  "stock __file_write(const content[], const path[]) {\n"
+  "  new f = __rt_fopen(path, 1);\n"
+  "  if (f == 0) return 0;\n"
+  "  __rt_fwrite(f, content);\n"
+  "  __rt_fclose(f);\n"
+  "  return 1;\n"
+  "}\n";
+
 static const char *slice_rt_pos = NULL;
 static int json_rt_chunk_idx = -1;
+static int file_rt_pending = FALSE;
 static int slice_rt_sentinel = 0;
 
 SC_FUNC int is_slice_runtime_file(void *f)
@@ -1172,6 +1327,8 @@ static int slice_rt_eof(void)
     return FALSE;
   if (sc_need_json_rt && json_rt_chunk_idx >= 0 && json_runtime_chunks[json_rt_chunk_idx] != NULL)
     return FALSE;
+  if (file_rt_pending)
+    return FALSE;
   return TRUE;
 }
 
@@ -1179,9 +1336,14 @@ SC_FUNC char *read_slice_runtime_line(unsigned char *line, int num)
 {
   int i = 0;
   while (slice_rt_pos == NULL || *slice_rt_pos == '\0') {
-    if (!sc_need_json_rt || json_rt_chunk_idx < 0 || json_runtime_chunks[json_rt_chunk_idx] == NULL)
+    if (sc_need_json_rt && json_rt_chunk_idx >= 0 && json_runtime_chunks[json_rt_chunk_idx] != NULL) {
+      slice_rt_pos = json_runtime_chunks[json_rt_chunk_idx++];
+    } else if (file_rt_pending) {
+      file_rt_pending = FALSE;
+      slice_rt_pos = file_runtime_src;
+    } else {
       return NULL;
-    slice_rt_pos = json_runtime_chunks[json_rt_chunk_idx++];
+    }
   }
   while (i < num - 1 && *slice_rt_pos != '\0') {
     char c = *slice_rt_pos++;
@@ -1213,6 +1375,7 @@ SC_FUNC int plunge_slice_runtime(void)
   inpf = (FILE *)&slice_rt_sentinel;
   slice_rt_pos = slice_runtime_src;
   json_rt_chunk_idx = sc_need_json_rt ? 0 : -1;
+  file_rt_pending = sc_need_file_rt ? TRUE : FALSE;
   fnumber++;
   fline = 0;
   fcurrent = fnumber;
