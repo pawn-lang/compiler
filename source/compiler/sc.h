@@ -1093,6 +1093,7 @@ SC_VDECL int sc_need_slice_rt;
 SC_VDECL int sc_need_json_rt;
 SC_VDECL int sc_need_file_rt;
 SC_VDECL int sc_need_async_rt;
+SC_VDECL int pc_vm_native;      /* -V+ enables VM-native C runtime; default FALSE (0-plugin omp/samp) */
 SC_VDECL int sc_slice_rt_injected;
 SC_VDECL int sc_last_expr_ident;
 SC_VDECL int sc_last_expr_is_string;

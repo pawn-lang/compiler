@@ -114,6 +114,7 @@ SC_VDEFINE int sc_need_slice_rt = FALSE;
 SC_VDEFINE int sc_need_json_rt = FALSE;
 SC_VDEFINE int sc_need_file_rt = FALSE;
 SC_VDEFINE int sc_need_async_rt = FALSE;
+SC_VDEFINE int pc_vm_native = FALSE;
 SC_VDEFINE int sc_slice_rt_injected = FALSE;
 SC_VDEFINE int sc_last_expr_ident = 0;
 SC_VDEFINE int sc_last_expr_is_string = FALSE;

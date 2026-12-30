@@ -1360,6 +1360,34 @@ Suspend/resume coroutine bekerja pada VM yang mengaktifkan modul `amxasync` (`am
 - Mencegah kelalaian lupa `await` saat kompilasi (`error 094`).
 - Tetap 100% kompatibel dengan VM AMX standar tanpa perlu plugin atau perubahan opcode.
 
+### **Dual-Target Kompilasi: Zero-Plugin (`-V-`, Default) vs VM-Native (`-V+`)**
+
+Agar hasil kompilasi `.amx` dapat langsung dijalankan di **`omp-server`** dan **`samp-server`** standar **tanpa plugin tambahan** sekaligus tetap mendukung akselerasi VM C penuh di **`amxrun`** / **`pawnruns`**, `pawncc` menyediakan opsi target runtime `-V`:
+
+| Mode CLI | Status | Target Host | Native Kustom | Perilaku Runtime |
+| --- | --- | --- | --- | --- |
+| **`-V-`** (tanpa flag) | **Default** | `omp-server`, `samp-server`, `amxrun`, `pawnruns` | **0 native kustom** (hanya native standar AMX/SA-MP) | Seluruh runtime (`string`, `slice`, `json`/`.env`, OOP `virtual`/`interface`, `Task`/`async`/`await`, `readFile`/`writeFile`) di-emit sebagai bytecode **pure-Pawn** self-contained. Tidak memerlukan plugin apa pun di server. |
+| **`-V+`** | Opt-in | `amxrun`, `pawnruns` | `__rt_*`, `__str_*`, `__slice_*`, `__json_*`, `__oop_*`, `__vm_*` | Mengaktifkan seluruh 5 peningkatan VM C native (VMHeap `malloc`/`free`, C JSON engine, C string/slice, stackful coroutine + `delay(ms)` + background-thread async file I/O, O(1) VTable) untuk ukuran `.amx` jauh lebih kecil dan performa maksimal. |
+
+Contoh pemakaian:
+
+```bash
+# 1. Default (-V-): langsung jalan di omp-server / samp-server tanpa plugin
+pawncc gamemodes/index.pwn -O1
+
+# 2. Mode VM-Native (-V+): akselerasi C penuh untuk amxrun / pawnruns
+pawncc -V+ -O1 script.pwn
+amxrun script.amx
+```
+
+> **Catatan:** Pada mode default (`-V-`), sintaks `async`/`await`, `Task`, `delay(ms)`, `readFileAsync`, dan `writeFileAsync` tetap terkompilasi dan berjalan tanpa error native yang belum terdaftar di `omp-server`/`samp-server`, tetapi eksekusinya berjalan secara sinkron (*eager*) karena VM standar SA-MP/open.mp tidak memiliki scheduler coroutine. Untuk konkurensi coroutine non-blocking penuh, gunakan `-V+` bersama `amxrun` atau `pawnruns`.
+
+> **Peringatan Troubleshooting (`Function not registered: __vm_*` / `__json_*` di `omp-server` atau `samp-server`):**
+> Jika server masih melaporkan error native tidak terdaftar padahal Anda tidak memakai flag `-V+`, periksa hal berikut:
+> 1. **Pastikan `pawncc.exe` dan `pawnc.dll` yang dipakai benar-benar versi terbaru** (salin keduanya bersamaan — jangan hanya `pawncc.exe` saja).
+> 2. **Periksa `PATH` sistem dan `.vscode/tasks.json`:** perintah `"command": "pawncc"` tanpa path di `tasks.json` dapat diam-diam mengeksekusi binary `pawncc.exe` lama dari folder server lain yang terdaftar di Windows `PATH` (cek dengan `where.exe pawncc`). Gunakan path eksplisit seperti `"command": "${workspaceFolder}/qawno/pawncc.exe"` agar build selalu memakai compiler milik proyek tersebut.
+> 3. **Recompile ulang file `.amx`** setelah memperbarui binary compiler (hapus `.pawn-cache/` jika menggunakan `#pragma cache_point`).
+
 ### **Arsitektur 5 Peningkatan Level VM (`amxrun` & `pawnruns`)**
 
 Seluruh 5 subsistem runtime modern kini berjalan langsung di level VM C (`amx.c`, `amxrt.c`, `amxjson.c`, `amxasync.c`) sambil tetap mempertahankan format file AMX v8:

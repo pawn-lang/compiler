@@ -2819,6 +2819,8 @@ static int primary(value *lval)
         int lv;
         sc_need_slice_rt=TRUE;
         sc_need_async_rt=TRUE;
+        if (!pc_vm_native)
+          sc_need_file_rt=TRUE;
         lv=hier14(&vp);
         needtoken(')');
         if (vp.own_sym!=NULL && vp.own_sym->own_mode!=owNONE)
@@ -2855,6 +2857,8 @@ static int primary(value *lval)
         int lvp, lvc;
         sc_need_slice_rt=TRUE;
         sc_need_async_rt=TRUE;
+        if (!pc_vm_native)
+          sc_need_file_rt=TRUE;
         lvp=hier14(&vp);
         if (vp.own_sym!=NULL && vp.own_sym->own_mode!=owNONE)
           own_check_read(vp.own_sym);
@@ -4391,7 +4395,7 @@ static int nesting=0;
       modstk((nargs+1)*(int)sizeof(cell));
       if (sc_status==statWRITE)
         error(4,vdisp_method);
-    } else if (sub_cnt>0 && (!vdisp_cls->is_interface || sub_cnt>1)) {
+    } else if (pc_vm_native && sub_cnt>0 && (!vdisp_cls->is_interface || sub_cnt>1)) {
       int vslot=oop_get_vtable_slot(vdisp_method);
       symbol *vtcall=findglb("__vm_vtable_call",sGLOBAL);
       for (ci=0; ci<sub_cnt; ci++) {
@@ -4408,6 +4412,48 @@ static int nesting=0;
         if (sc_status!=statSKIP)
           markusage(vtcall,uREAD);
       }
+    } else if (!pc_vm_native && vdisp_cls->is_interface && sub_cnt>1) {
+      int lbl_done=getlabel();
+      dereference();
+      pushreg(sPRI);
+      popreg(sALT);
+      pushval((cell)nargs*sizeof(cell));
+      nest_stkusage++;
+      for (ci=0; ci<sub_cnt-1; ci++) {
+        int lbl_next=getlabel();
+        ldconst((cell)sub_ids[ci],sPRI);
+        ob_eq();
+        jmp_eq0(lbl_next);
+        ffcall(sub_syms[ci],NULL,nargs);
+        if (sc_status!=statSKIP)
+          markusage(sub_syms[ci],uREAD);
+        jumplabel(lbl_done);
+        setlabel(lbl_next);
+      }
+      ffcall(sub_syms[sub_cnt-1],NULL,nargs);
+      if (sc_status!=statSKIP)
+        markusage(sub_syms[sub_cnt-1],uREAD);
+      setlabel(lbl_done);
+    } else if (!pc_vm_native && !vdisp_cls->is_interface && sub_cnt>0) {
+      int lbl_done=getlabel();
+      dereference();
+      pushreg(sPRI);
+      popreg(sALT);
+      pushval((cell)nargs*sizeof(cell));
+      nest_stkusage++;
+      for (ci=0; ci<sub_cnt; ci++) {
+        int lbl_next=getlabel();
+        ldconst((cell)sub_ids[ci],sPRI);
+        ob_eq();
+        jmp_eq0(lbl_next);
+        ffcall(sub_syms[ci],NULL,nargs);
+        if (sc_status!=statSKIP)
+          markusage(sub_syms[ci],uREAD);
+        jumplabel(lbl_done);
+        setlabel(lbl_next);
+      }
+      ffcall(sym,NULL,nargs);
+      setlabel(lbl_done);
     } else if (vdisp_cls->is_interface && sub_cnt==1) {
       pushval((cell)nargs*sizeof(cell));
       nest_stkusage++;
@@ -4415,7 +4461,7 @@ static int nesting=0;
       if (sc_status!=statSKIP)
         markusage(sub_syms[0],uREAD);
     } else {
-      if ((sym->flags & flagASYNC)!=0) {
+      if (pc_vm_native && (sym->flags & flagASYNC)!=0) {
         symbol *spawnsym=findglb("__vm_async_spawn",sGLOBAL);
         sc_need_slice_rt=TRUE;
         sc_need_async_rt=TRUE;
@@ -4438,7 +4484,7 @@ static int nesting=0;
       }
     }
   } else {
-    if ((sym->flags & flagASYNC)!=0) {
+    if (pc_vm_native && (sym->flags & flagASYNC)!=0) {
       symbol *spawnsym=findglb("__vm_async_spawn",sGLOBAL);
       sc_need_slice_rt=TRUE;
       sc_need_async_rt=TRUE;
