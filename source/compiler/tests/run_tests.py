@@ -138,13 +138,17 @@ class PCodeCheckTest:
     return True
 
 class RuntimeTest:
-  def __init__(self, name, output, should_fail):
+  def __init__(self, name, output, should_fail, extra_args=None):
     self.name = name
     self.output = output
     self.should_fail = should_fail
+    self.extra_args = extra_args
 
   def run(self):
-    process, stdout, stderr = run_compiler([self.name + '.pwn'])
+    args = [self.name + '.pwn']
+    if self.extra_args is not None:
+      args = list(self.extra_args) + args
+    process, stdout, stderr = run_compiler(args)
     if process.returncode != 0:
       self.fail_reason = \
         'Compiler exited with status {}'.format(process.returncode)
@@ -202,7 +206,8 @@ for meta_file in glob.glob('*.meta'):
     tests.append(RuntimeTest(
       name=name,
       output=metadata.get('output'),
-      should_fail=metadata.get('should_fail')))
+      should_fail=metadata.get('should_fail'),
+      extra_args=metadata.get('extra_args')))
   else:
     raise KeyError('Unknown test type: ' + test_type)
 

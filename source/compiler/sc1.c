@@ -301,7 +301,7 @@ static void oop_emit_vtable_init(void)
 {
   int ci, si;
   symbol *vtset;
-  if (sc_num_vslots <= 0 || sc_num_classes <= 0)
+  if (!pc_vm_native || sc_num_vslots <= 0 || sc_num_classes <= 0)
     return;
   sc_need_slice_rt = TRUE;
   vtset = findglb("__vm_vtable_set", sGLOBAL);
@@ -1073,7 +1073,7 @@ int pc_compile(int argc, char *argv[])
   } /* if */
   cache_flags_hash=cache_compute_flags_hash(VERSION_INT,(int)sizeof(cell),sc_debug,
                                             pc_optimize,sc_packstr,sc_needsemicolon,
-                                            sc_dataalign,pc_compat,sc_ctrlchar_org,NULL);
+                                            sc_dataalign,(pc_compat | (pc_vm_native ? 2 : 0)),sc_ctrlchar_org,NULL);
   if (!sc_asmfile && !sc_listing && strempty(errfname) && get_sourcefile(1)==NULL &&
       cache_get_mode()>=CACHE_AUTO) {
     if (cache_try_restore(inpfname,binfname,cache_flags_hash)) {
@@ -1891,6 +1891,9 @@ static void parseoptions(int argc,char **argv,char *oname,char *ename,char *pnam
           else
             about();
         } /* if */
+        break;
+      case 'V':
+        pc_vm_native=toggle_option(ptr,pc_vm_native);
         break;
       case 'Z': {
         symbol *sym;
@@ -5631,6 +5634,18 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
   if ((lastst!=tRETURN) && (lastst!=tGOTO) && (sym->flags & flagNAKED)==0) {
     destructsymbols(&loctab,0);
     ldconst(0,sPRI);
+    if (!pc_vm_native && (sym->flags & flagASYNC)!=0) {
+      symbol *rtsym=findglb("__vm_task_resolved",sGLOBAL);
+      sc_need_slice_rt=TRUE;
+      sc_need_async_rt=TRUE;
+      pushreg(sPRI);
+      pushval(sizeof(cell));
+      if (rtsym!=NULL && rtsym->ident==iFUNCTN) {
+        ffcall(rtsym,NULL,1);
+        if (sc_status!=statSKIP)
+          markusage(rtsym,uREAD);
+      }
+    }
     ffret(strcmp(sym->name,uENTRYFUNC)!=0);
     if ((sym->usage & uRETVALUE)!=0) {
       char symname[2*sNAMEMAX+16];  /* allow space for user defined operators */
@@ -10082,6 +10097,18 @@ static void doreturn(void)
   destructsymbols(&loctab,0);           /* call destructor for *all* locals */
   modstk((int)declared*sizeof(cell));   /* end of function, remove *all*
                                          * local variables */
+  if (!pc_vm_native && (curfunc->flags & flagASYNC)!=0) {
+    symbol *rtsym=findglb("__vm_task_resolved",sGLOBAL);
+    sc_need_slice_rt=TRUE;
+    sc_need_async_rt=TRUE;
+    pushreg(sPRI);
+    pushval(sizeof(cell));
+    if (rtsym!=NULL && rtsym->ident==iFUNCTN) {
+      ffcall(rtsym,NULL,1);
+      if (sc_status!=statSKIP)
+        markusage(rtsym,uREAD);
+    }
+  }
   ffret(strcmp(curfunc->name,uENTRYFUNC)!=0);
 }
 
