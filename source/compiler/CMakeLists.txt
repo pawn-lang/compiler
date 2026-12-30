@@ -178,6 +178,12 @@ if(BUILD_TESTING)
     pawnruns.c
     ../amx/amx.c
     ../amx/amx.h
+    ../amx/amxrt.c
+    ../amx/amxrt.h
+    ../amx/amxasync.c
+    ../amx/amxasync.h
+    ../amx/amxjson.c
+    ../amx/amxjson.h
     ../amx/amxaux.c
     ../amx/amxaux.h
     ../amx/amxcons.c

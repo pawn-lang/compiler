@@ -1813,6 +1813,37 @@ static int hier2(value *lval)
     lval->ident=iEXPRESSION;
     pc_sideeffect=TRUE;
     return FALSE;
+  case tSYMBOL:
+    if (strcmp(st,"await")==0 && findloc("await")==NULL && findglb("await",sSTATEVAR)==NULL) {
+      value va={0};
+      int lv;
+      sc_need_slice_rt=TRUE;
+      sc_need_async_rt=TRUE;
+      lv=hier2(&va);
+      if (lv)
+        rvalue(&va);
+      pushreg(sPRI);
+      call_slice_rt("__vm_task_await",1);
+      clear_value(lval);
+      lval->ident=iEXPRESSION;
+      if (va.is_task) {
+        lval->strict_type=va.task_inner_stype;
+        lval->class_id=va.task_inner_class_id;
+        lval->is_string=va.task_inner_is_string;
+        lval->tag=va.task_inner_tag;
+      } else if (va.strict_type==stTASK || va.strict_type==stANY || va.strict_type==stNONE) {
+        lval->strict_type=stANY;
+        lval->tag=0;
+      } else {
+        lval->strict_type=va.strict_type;
+        lval->class_id=va.class_id;
+        lval->is_string=va.is_string;
+        lval->tag=va.tag;
+      }
+      pc_sideeffect=TRUE;
+      return FALSE;
+    }
+    /* fallthrough */
   default:
     lexpush();
     lvalue=hier1(lval);
@@ -2783,6 +2814,262 @@ static int primary(value *lval)
         pc_sideeffect=TRUE;
         return FALSE;
       } /* if */
+      if (strcmp(st,"readFileAsync")==0 && matchtoken('(')) {
+        value vp={0};
+        int lv;
+        sc_need_slice_rt=TRUE;
+        sc_need_async_rt=TRUE;
+        lv=hier14(&vp);
+        needtoken(')');
+        if (vp.own_sym!=NULL && vp.own_sym->own_mode!=owNONE)
+          own_check_read(vp.own_sym);
+        if (vp.is_string) {
+          if (lv)
+            rvalue(&vp);
+          pushreg(sPRI);
+          call_slice_rt("__str_cstr",1);
+        } else if (vp.strict_type==stJSON) {
+          sc_need_json_rt=TRUE;
+          if (lv)
+            rvalue(&vp);
+          pushreg(sPRI);
+          call_slice_rt("__json_to_str",1);
+          pushreg(sPRI);
+          call_slice_rt("__str_cstr",1);
+        } else if (vp.ident!=iARRAY && vp.ident!=iREFARRAY) {
+          error(35,1);
+        }
+        pushreg(sPRI);
+        call_slice_rt("__vm_file_read_async",1);
+        clear_value(lval);
+        lval->ident=iEXPRESSION;
+        lval->strict_type=stTASK;
+        lval->is_task=TRUE;
+        lval->task_inner_stype=stSTRING;
+        lval->task_inner_is_string=TRUE;
+        pc_sideeffect=TRUE;
+        return FALSE;
+      } /* if */
+      if (strcmp(st,"writeFileAsync")==0 && matchtoken('(')) {
+        value vp={0}, vc={0};
+        int lvp, lvc;
+        sc_need_slice_rt=TRUE;
+        sc_need_async_rt=TRUE;
+        lvp=hier14(&vp);
+        if (vp.own_sym!=NULL && vp.own_sym->own_mode!=owNONE)
+          own_check_read(vp.own_sym);
+        if (vp.is_string) {
+          if (lvp)
+            rvalue(&vp);
+          pushreg(sPRI);
+          call_slice_rt("__str_cstr",1);
+        } else if (vp.strict_type==stJSON) {
+          sc_need_json_rt=TRUE;
+          if (lvp)
+            rvalue(&vp);
+          pushreg(sPRI);
+          call_slice_rt("__json_to_str",1);
+          pushreg(sPRI);
+          call_slice_rt("__str_cstr",1);
+        } else if (vp.ident!=iARRAY && vp.ident!=iREFARRAY) {
+          error(35,1);
+        }
+        pushreg(sPRI);
+        needtoken(',');
+        lvc=hier14(&vc);
+        needtoken(')');
+        if (vc.own_sym!=NULL && vc.own_sym->own_mode!=owNONE)
+          own_check_read(vc.own_sym);
+        if (vc.strict_type==stJSON) {
+          sc_need_json_rt=TRUE;
+          if (lvc)
+            rvalue(&vc);
+          pushreg(sPRI);
+          call_slice_rt("__json_stringify",1);
+          pushreg(sPRI);
+          call_slice_rt("__str_cstr",1);
+        } else if (vc.is_string) {
+          if (lvc)
+            rvalue(&vc);
+          pushreg(sPRI);
+          call_slice_rt("__str_cstr",1);
+        } else if (vc.ident!=iARRAY && vc.ident!=iREFARRAY) {
+          sc_need_json_rt=TRUE;
+          if (lvc)
+            rvalue(&vc);
+          emit_json_wrap(&vc);
+          pushreg(sPRI);
+          call_slice_rt("__json_stringify",1);
+          pushreg(sPRI);
+          call_slice_rt("__str_cstr",1);
+        }
+        pushreg(sPRI);
+        call_slice_rt("__vm_file_write_async",2);
+        clear_value(lval);
+        lval->ident=iEXPRESSION;
+        lval->strict_type=stTASK;
+        lval->is_task=TRUE;
+        lval->task_inner_stype=stBOOL;
+        lval->task_inner_tag=pc_addtag("bool");
+        pc_sideeffect=TRUE;
+        return FALSE;
+      } /* if */
+      if (strcmp(st,"delay")==0 && matchtoken('(')) {
+        value vms={0};
+        sc_need_slice_rt=TRUE;
+        sc_need_async_rt=TRUE;
+        if (hier14(&vms))
+          rvalue(&vms);
+        needtoken(')');
+        pushreg(sPRI);
+        call_slice_rt("__vm_task_delay",1);
+        clear_value(lval);
+        lval->ident=iEXPRESSION;
+        lval->strict_type=stTASK;
+        pc_sideeffect=TRUE;
+        return FALSE;
+      } /* if */
+      if (strcmp(st,"task_new")==0 && matchtoken('(')) {
+        needtoken(')');
+        sc_need_slice_rt=TRUE;
+        sc_need_async_rt=TRUE;
+        call_slice_rt("__vm_task_new",0);
+        clear_value(lval);
+        lval->ident=iEXPRESSION;
+        lval->strict_type=stTASK;
+        pc_sideeffect=TRUE;
+        return FALSE;
+      } /* if */
+      if (strcmp(st,"task_resolved")==0 && matchtoken('(')) {
+        value vv={0};
+        int lv;
+        sc_need_slice_rt=TRUE;
+        sc_need_async_rt=TRUE;
+        lv=hier14(&vv);
+        needtoken(')');
+        if (lv)
+          rvalue(&vv);
+        if (!vv.is_string && (vv.ident==iARRAY || vv.ident==iREFARRAY)) {
+          pushreg(sPRI);
+          call_slice_rt("__str_from_cstr",1);
+        }
+        pushreg(sPRI);
+        call_slice_rt("__vm_task_resolved",1);
+        clear_value(lval);
+        lval->ident=iEXPRESSION;
+        lval->strict_type=stTASK;
+        lval->is_task=TRUE;
+        lval->task_inner_stype=(!vv.is_string && (vv.ident==iARRAY || vv.ident==iREFARRAY)) ? stSTRING : vv.strict_type;
+        lval->task_inner_class_id=vv.class_id;
+        lval->task_inner_is_string=(char)(vv.is_string || vv.ident==iARRAY || vv.ident==iREFARRAY);
+        lval->task_inner_tag=vv.tag;
+        pc_sideeffect=TRUE;
+        return FALSE;
+      } /* if */
+      if (strcmp(st,"task_resolve")==0 && matchtoken('(')) {
+        value vt={0}, vv={0};
+        int lvt, lvv;
+        sc_need_slice_rt=TRUE;
+        sc_need_async_rt=TRUE;
+        lvt=hier14(&vt);
+        if (lvt)
+          rvalue(&vt);
+        pushreg(sPRI);
+        needtoken(',');
+        lvv=hier14(&vv);
+        needtoken(')');
+        if (lvv)
+          rvalue(&vv);
+        if (!vv.is_string && (vv.ident==iARRAY || vv.ident==iREFARRAY)) {
+          pushreg(sPRI);
+          call_slice_rt("__str_from_cstr",1);
+        }
+        popreg(sALT);
+        pushreg(sPRI);
+        pushreg(sALT);
+        call_slice_rt("__vm_task_resolve",2);
+        clear_value(lval);
+        lval->ident=iEXPRESSION;
+        lval->tag=pc_addtag("bool");
+        lval->strict_type=stBOOL;
+        pc_sideeffect=TRUE;
+        return FALSE;
+      } /* if */
+      if (strcmp(st,"task_reject")==0 && matchtoken('(')) {
+        value vt={0}, vm={0};
+        int lvt, lvm;
+        sc_need_slice_rt=TRUE;
+        sc_need_async_rt=TRUE;
+        lvt=hier14(&vt);
+        if (lvt)
+          rvalue(&vt);
+        pushreg(sPRI);
+        needtoken(',');
+        lvm=hier14(&vm);
+        needtoken(')');
+        if (lvm)
+          rvalue(&vm);
+        if (!vm.is_string && (vm.ident==iARRAY || vm.ident==iREFARRAY)) {
+          pushreg(sPRI);
+          call_slice_rt("__str_from_cstr",1);
+        }
+        popreg(sALT);
+        pushreg(sPRI);
+        pushreg(sALT);
+        call_slice_rt("__vm_task_reject",2);
+        clear_value(lval);
+        lval->ident=iEXPRESSION;
+        lval->tag=pc_addtag("bool");
+        lval->strict_type=stBOOL;
+        pc_sideeffect=TRUE;
+        return FALSE;
+      } /* if */
+      if (strcmp(st,"task_is_done")==0 && matchtoken('(')) {
+        value vt={0};
+        sc_need_slice_rt=TRUE;
+        sc_need_async_rt=TRUE;
+        if (hier14(&vt))
+          rvalue(&vt);
+        needtoken(')');
+        pushreg(sPRI);
+        call_slice_rt("__vm_task_is_done",1);
+        clear_value(lval);
+        lval->ident=iEXPRESSION;
+        lval->tag=pc_addtag("bool");
+        lval->strict_type=stBOOL;
+        return FALSE;
+      } /* if */
+      if (strcmp(st,"task_is_ok")==0 && matchtoken('(')) {
+        value vt={0};
+        sc_need_slice_rt=TRUE;
+        sc_need_async_rt=TRUE;
+        if (hier14(&vt))
+          rvalue(&vt);
+        needtoken(')');
+        pushreg(sPRI);
+        call_slice_rt("__vm_task_is_ok",1);
+        clear_value(lval);
+        lval->ident=iEXPRESSION;
+        lval->tag=pc_addtag("bool");
+        lval->strict_type=stBOOL;
+        return FALSE;
+      } /* if */
+      if (strcmp(st,"task_error")==0 && matchtoken('(')) {
+        value vt={0};
+        sc_need_slice_rt=TRUE;
+        sc_need_async_rt=TRUE;
+        if (hier14(&vt))
+          rvalue(&vt);
+        needtoken(')');
+        pushreg(sPRI);
+        call_slice_rt("__vm_task_error",1);
+        clear_value(lval);
+        lval->ident=iEXPRESSION;
+        lval->tag=0;
+        lval->is_string=TRUE;
+        lval->strict_type=stSTRING;
+        return FALSE;
+      } /* if */
       if (strcmp(st,"json_stringify")==0 && matchtoken('(')) {
         value vj={0};
         sc_need_slice_rt=TRUE;
@@ -3233,6 +3520,11 @@ static void clear_value(value *lval)
   lval->is_json_elem=FALSE;
   lval->is_file_read=FALSE;
   lval->class_id=0;
+  lval->is_task=FALSE;
+  lval->task_inner_stype=stNONE;
+  lval->task_inner_class_id=0;
+  lval->task_inner_is_string=FALSE;
+  lval->task_inner_tag=0;
   lval->own_expr=oexNONE;
   lval->own_sym=NULL;
   /* do not clear lval->arrayidx, it is preset in hier14() */
@@ -3480,10 +3772,23 @@ static int nesting=0;
     lval_result->ident=iREFARRAY;
     lval_result->sym=symret;
   } else {
-    lval_result->is_slice=(char)((sym->flags & flagSLICE)!=0);
-    lval_result->is_string=(char)((sym->flags & flagSTRING)!=0);
-    lval_result->strict_type=sym->strict_type;
-    lval_result->class_id=sym->class_id;
+    if ((sym->flags & flagASYNC)!=0) {
+      lval_result->is_slice=FALSE;
+      lval_result->is_string=FALSE;
+      lval_result->strict_type=stTASK;
+      lval_result->class_id=0;
+      lval_result->tag=0;
+      lval_result->is_task=TRUE;
+      lval_result->task_inner_stype=sym->strict_type;
+      lval_result->task_inner_class_id=sym->class_id;
+      lval_result->task_inner_is_string=(char)((sym->flags & flagSTRING)!=0);
+      lval_result->task_inner_tag=sym->tag;
+    } else {
+      lval_result->is_slice=(char)((sym->flags & flagSLICE)!=0);
+      lval_result->is_string=(char)((sym->flags & flagSTRING)!=0);
+      lval_result->strict_type=sym->strict_type;
+      lval_result->class_id=sym->class_id;
+    }
     if (sym->own_ret==owOWNED) {
       lval_result->own_expr=oexFRESH;
       lval_result->own_sym=NULL;
@@ -4080,72 +4385,80 @@ static int nesting=0;
         }
       }
     }
-    if (vdisp_cls->is_interface) {
-      if (sub_cnt==0) {
-        pushval((cell)nargs*sizeof(cell));
-        nest_stkusage++;
-        modstk((nargs+1)*(int)sizeof(cell));
-        if (sc_status==statWRITE)
-          error(4,vdisp_method);
-      } else if (sub_cnt==1) {
-        pushval((cell)nargs*sizeof(cell));
-        nest_stkusage++;
-        ffcall(sub_syms[0],NULL,nargs);
-        if (sc_status!=statSKIP)
-          markusage(sub_syms[0],uREAD);
-      } else {
-        int lbl_done=getlabel();
-        dereference();
-        pushreg(sPRI);
-        popreg(sALT);
-        pushval((cell)nargs*sizeof(cell));
-        nest_stkusage++;
-        for (ci=0; ci<sub_cnt-1; ci++) {
-          int lbl_next=getlabel();
-          ldconst((cell)sub_ids[ci],sPRI);
-          ob_eq();
-          jmp_eq0(lbl_next);
-          ffcall(sub_syms[ci],NULL,nargs);
-          if (sc_status!=statSKIP)
-            markusage(sub_syms[ci],uREAD);
-          jumplabel(lbl_done);
-          setlabel(lbl_next);
-        }
-        ffcall(sub_syms[sub_cnt-1],NULL,nargs);
-        if (sc_status!=statSKIP)
-          markusage(sub_syms[sub_cnt-1],uREAD);
-        setlabel(lbl_done);
-      }
-    } else if (sub_cnt>0) {
-      int lbl_done=getlabel();
-      /* PRI holds 'this' from __oop_pop_this; load runtime class_id from [this + 0] */
-      dereference();
-      pushreg(sPRI);
-      popreg(sALT);
+    if (vdisp_cls->is_interface && sub_cnt==0) {
       pushval((cell)nargs*sizeof(cell));
       nest_stkusage++;
+      modstk((nargs+1)*(int)sizeof(cell));
+      if (sc_status==statWRITE)
+        error(4,vdisp_method);
+    } else if (sub_cnt>0 && (!vdisp_cls->is_interface || sub_cnt>1)) {
+      int vslot=oop_get_vtable_slot(vdisp_method);
+      symbol *vtcall=findglb("__vm_vtable_call",sGLOBAL);
       for (ci=0; ci<sub_cnt; ci++) {
-        int lbl_next=getlabel();
-        ldconst((cell)sub_ids[ci],sPRI);
-        ob_eq();
-        jmp_eq0(lbl_next);
-        ffcall(sub_syms[ci],NULL,nargs);
         if (sc_status!=statSKIP)
           markusage(sub_syms[ci],uREAD);
-        jumplabel(lbl_done);
-        setlabel(lbl_next);
       }
-      ffcall(sym,NULL,nargs);
-      setlabel(lbl_done);
+      sc_need_slice_rt=TRUE;
+      pushval((cell)vslot);
+      nargs++;
+      pushval((cell)nargs*sizeof(cell));
+      nest_stkusage+=2;
+      if (vtcall!=NULL && vtcall->ident==iFUNCTN) {
+        ffcall(vtcall,NULL,nargs);
+        if (sc_status!=statSKIP)
+          markusage(vtcall,uREAD);
+      }
+    } else if (vdisp_cls->is_interface && sub_cnt==1) {
+      pushval((cell)nargs*sizeof(cell));
+      nest_stkusage++;
+      ffcall(sub_syms[0],NULL,nargs);
+      if (sc_status!=statSKIP)
+        markusage(sub_syms[0],uREAD);
+    } else {
+      if ((sym->flags & flagASYNC)!=0) {
+        symbol *spawnsym=findglb("__vm_async_spawn",sGLOBAL);
+        sc_need_slice_rt=TRUE;
+        sc_need_async_rt=TRUE;
+        stgwrite("\tpush.c .");
+        stgwrite(sym->name);
+        stgwrite("\n");
+        code_idx+=opcodes(1)+opargs(1);
+        nargs++;
+        pushval((cell)nargs*sizeof(cell));
+        nest_stkusage+=2;
+        if (spawnsym!=NULL && spawnsym->ident==iFUNCTN) {
+          ffcall(spawnsym,NULL,nargs);
+          if (sc_status!=statSKIP)
+            markusage(spawnsym,uREAD);
+        }
+      } else {
+        pushval((cell)nargs*sizeof(cell));
+        nest_stkusage++;
+        ffcall(sym,NULL,nargs);
+      }
+    }
+  } else {
+    if ((sym->flags & flagASYNC)!=0) {
+      symbol *spawnsym=findglb("__vm_async_spawn",sGLOBAL);
+      sc_need_slice_rt=TRUE;
+      sc_need_async_rt=TRUE;
+      stgwrite("\tpush.c .");
+      stgwrite(sym->name);
+      stgwrite("\n");
+      code_idx+=opcodes(1)+opargs(1);
+      nargs++;
+      pushval((cell)nargs*sizeof(cell));
+      nest_stkusage+=2;
+      if (spawnsym!=NULL && spawnsym->ident==iFUNCTN) {
+        ffcall(spawnsym,NULL,nargs);
+        if (sc_status!=statSKIP)
+          markusage(spawnsym,uREAD);
+      }
     } else {
       pushval((cell)nargs*sizeof(cell));
       nest_stkusage++;
-      ffcall(sym,NULL,nargs);
+      ffcall(sym, NULL, nargs);
     }
-  } else {
-    pushval((cell)nargs*sizeof(cell));
-    nest_stkusage++;
-    ffcall(sym, NULL, nargs);
   }
   if (sc_status!=statSKIP && !(vdisp_cls!=NULL && vdisp_cls->is_interface)) {
     markusage(sym,uREAD);       /* do not mark as "used" when this call itself is skipped */

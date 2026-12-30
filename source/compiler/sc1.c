@@ -279,6 +279,61 @@ static void oop_verify_interface_contract(class_info_t *cls, class_info_t *iface
   }
 }
 
+static char sc_vslot_names[64][sNAMEMAX+1];
+static int  sc_num_vslots = 0;
+
+SC_FUNC int oop_get_vtable_slot(const char *method_name)
+{
+  int i;
+  if (method_name == NULL || method_name[0] == '\0')
+    return -1;
+  for (i = 0; i < sc_num_vslots; i++) {
+    if (strcmp(sc_vslot_names[i], method_name) == 0)
+      return i;
+  }
+  if (sc_num_vslots >= 64)
+    return -1;
+  strcpy(sc_vslot_names[sc_num_vslots], method_name);
+  return sc_num_vslots++;
+}
+
+static void oop_emit_vtable_init(void)
+{
+  int ci, si;
+  symbol *vtset;
+  if (sc_num_vslots <= 0 || sc_num_classes <= 0)
+    return;
+  sc_need_slice_rt = TRUE;
+  vtset = findglb("__vm_vtable_set", sGLOBAL);
+  for (ci = 0; ci < sc_num_classes; ci++) {
+    class_info_t *cls = &sc_classes[ci];
+    if (cls->is_interface)
+      continue;
+    for (si = 0; si < sc_num_vslots; si++) {
+      class_method_t *m = oop_find_method(cls, sc_vslot_names[si]);
+      if (m != NULL) {
+        symbol *msym = findglb(m->mangled, sGLOBAL);
+        if (msym != NULL && msym->ident == iFUNCTN) {
+          if (sc_status != statSKIP)
+            markusage(msym, uREAD);
+          stgwrite("\tpush.c .");
+          stgwrite(msym->name);
+          stgwrite("\n");
+          code_idx += opcodes(1) + opargs(1);
+          pushval((cell)si);
+          pushval((cell)cls->id);
+          pushval(3 * sizeof(cell));
+          if (vtset != NULL && vtset->ident == iFUNCTN) {
+            ffcall(vtset, NULL, 3);
+            if (sc_status != statSKIP)
+              markusage(vtset, uREAD);
+          }
+        }
+      }
+    }
+  }
+}
+
 static void oop_reset_classes(void)
 {
   int i, j;
@@ -293,7 +348,10 @@ static void oop_reset_classes(void)
   sc_num_classes = 0;
   sc_cur_class_id = 0;
   sc_inject_this_class_id = 0;
+  sc_num_vslots = 0;
 }
+
+static int sc_pending_async = FALSE;
 
 SC_FUNC int strict_type_from_name(const char *name)
 {
@@ -305,6 +363,7 @@ SC_FUNC int strict_type_from_name(const char *name)
   if (strcmp(name, "bool") == 0)   return stBOOL;
   if (strcmp(name, "string") == 0) return stSTRING;
   if (strcmp(name, "json") == 0)   return stJSON;
+  if (strcmp(name, "Task") == 0)   return stTASK;
   return stNONE;
 }
 
@@ -318,6 +377,7 @@ SC_FUNC const char *strict_type_name(int stype)
   case stSTRING: return "string";
   case stJSON:   return "json";
   case stCLASS:  return "object";
+  case stTASK:   return "Task";
   default:       return "any";
   }
 }
@@ -340,6 +400,11 @@ static void apply_strict_type(int stype, int *tag, int *is_string)
     *tag = 0;
     sc_need_slice_rt = TRUE;
     sc_need_json_rt = TRUE;
+    break;
+  case stTASK:
+    *tag = 0;
+    sc_need_slice_rt = TRUE;
+    sc_need_async_rt = TRUE;
     break;
   case stINT:
   case stANY:
@@ -2371,6 +2436,12 @@ static void parse(void)
           break;
         }
         lexpush();
+      } else if (strcmp(str,"async")==0) {
+        if (!matchtoken('(')) {
+          sc_pending_async=TRUE;
+          break;
+        }
+        lexpush();
       }
       /* fallthrough */
     case tLABEL:
@@ -2721,6 +2792,7 @@ static void decl_class(int is_interface)
     int is_private = FALSE;
     int is_virtual = FALSE;
     int is_override = FALSE;
+    int is_async = FALSE;
     char mname[sNAMEMAX+1];
     int ftag = 0, fis_str = FALSE, fstype = stNONE, fcid = 0;
     int got_field_type = FALSE;
@@ -2741,6 +2813,10 @@ static void decl_class(int is_interface)
       }
       if (tok == tSYMBOL && strcmp(str, "override") == 0) {
         is_override = TRUE;
+        continue;
+      }
+      if (tok == tSYMBOL && strcmp(str, "async") == 0) {
+        is_async = TRUE;
         continue;
       }
       lexpush();
@@ -2848,9 +2924,11 @@ static void decl_class(int is_interface)
           }
         }
       }
+      sc_pending_async = is_async;
       sc_inject_this_class_id = cls->id;
       sc_parsing_iface_method = is_interface;
       newfunc(mangled, ftag, FALSE, FALSE, TRUE);
+      sc_pending_async = FALSE;
       sc_parsing_iface_method = FALSE;
       sc_inject_this_class_id = 0;
       continue;
@@ -5185,6 +5263,12 @@ static void funcstub(int fnative)
     sym->usage|=uPUBLIC;
   } /* if */
   sym->usage|=uFORWARD;
+  if (sc_pending_async) {
+    sym->flags|=flagASYNC;
+    sc_need_slice_rt=TRUE;
+    sc_need_async_rt=TRUE;
+    sc_pending_async=FALSE;
+  }
   check_reparse(sym);
 
   declargs(sym,FALSE);
@@ -5366,8 +5450,16 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
       error(42);                /* invalid combination of class specifiers */
   } /* if */
   sym=fetchfunc(symbolname,tag);/* get a pointer to the function entry */
-  if (sym==NULL || (sym->usage & uNATIVE)!=0)
+  if (sym==NULL || (sym->usage & uNATIVE)!=0) {
+    sc_pending_async=FALSE;
     return TRUE;                /* it was recognized as a function declaration, but not as a valid one */
+  }
+  if (sc_pending_async) {
+    sym->flags|=flagASYNC;
+    sc_need_slice_rt=TRUE;
+    sc_need_async_rt=TRUE;
+    sc_pending_async=FALSE;
+  }
   if (is_slice_ret)
     sym->flags|=flagSLICE;
   if (is_string_ret) {
@@ -5501,6 +5593,11 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
   rettype=(sym->usage & uRETVALUE);      /* set "return type" variable */
   curfunc=sym;
   define_args();        /* add the symbolic info for the function arguments */
+  if (strcmp(sym->name, uMAINFUNC) == 0 ||
+      strcmp(sym->name, "OnGameModeInit") == 0 ||
+      strcmp(sym->name, "OnFilterScriptInit") == 0) {
+    oop_emit_vtable_init();
+  }
   #if !defined SC_LIGHT
     if (matchtoken('{')) {
       lexpush();
