@@ -143,7 +143,7 @@ static int buf_read_str_alloc(pch_buf_t *b, char **out)
  * ------------------------------------------------------------------------- */
 
 #define PCH_MAGIC   0x32484350U /* 'P','C','H','2' */
-#define PCH_FMT_VER 3U
+#define PCH_FMT_VER 6U
 
 typedef struct s_pch_header {
     uint32_t magic;
@@ -522,6 +522,7 @@ void pch_capture_pass1_state(void)
     buf_write_i32(b, sc_need_slice_rt);
     buf_write_i32(b, sc_need_json_rt);
     buf_write_i32(b, sc_need_file_rt);
+    buf_write_i32(b, sc_need_async_rt);
     buf_write_i32(b, sc_slice_rt_injected);
     buf_write_str(b, sc_namespace);
     buf_write_i32(b, sc_namespace_depth);
@@ -880,6 +881,7 @@ int pch_restore_pass1_state(void *inpf_org_handle, char *inpfname_buf, int *out_
             !buf_read_i32(b, &sc_need_slice_rt) ||
             !buf_read_i32(b, &sc_need_json_rt) ||
             !buf_read_i32(b, &sc_need_file_rt) ||
+            !buf_read_i32(b, &sc_need_async_rt) ||
             !buf_read_i32(b, &sc_slice_rt_injected) ||
             !buf_read_str_alloc(b, &ns_str) ||
             !buf_read_i32(b, &sc_namespace_depth) ||

@@ -763,11 +763,8 @@ SC_FUNC void own_check_call_arg(const arginfo *formal, int expr_kind, symbol *ex
 SC_FUNC symbol *own_find_runtime(const char *name)
 {
   symbol *s = findglb((char *)name, sGLOBAL);
-  if (s != NULL && s->ident == iFUNCTN) {
-    if (sc_status != statSKIP)
-      markusage(s, uREAD);
+  if (s != NULL && s->ident == iFUNCTN)
     return s;
-  }
   return NULL;
 }
 
@@ -775,8 +772,11 @@ static void own_emit_rt_call(const char *name, int nargs)
 {
   symbol *s = own_find_runtime(name);
   pushval((cell)nargs * sizeof(cell));
-  if (s != NULL)
+  if (s != NULL) {
     ffcall(s, NULL, nargs);
+    if (sc_status != statSKIP)
+      markusage(s, uREAD);
+  }
 }
 
 static void own_call_slice_rt(const char *name, int nargs)

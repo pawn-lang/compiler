@@ -219,6 +219,7 @@ typedef struct s_symbol {
 #define stSTRING  5   /* strict dynamic string (flagSTRING) */
 #define stJSON    6   /* strict JSON value (object/array/scalar node handle) */
 #define stCLASS   7   /* strict OOP class instance handle */
+#define stTASK    8   /* strict async Task handle */
 
 /* OOP Class Metadata */
 #define sMAX_CLASSES       128
@@ -343,6 +344,7 @@ typedef struct s_class_info {
 #define uRETNONE    0x10
 
 #define flagDEPRECATED 0x01  /* symbol is deprecated (avoid use) */
+#define flagASYNC     0x02  /* function is async (returns Task<T>) */
 #define flagNAKED     0x10  /* function is naked */
 #define flagPREDEF    0x20  /* symbol is pre-defined; successor of uPREDEF */
 #define flagSLICE     0x40  /* symbol is a Go-style slice */
@@ -376,6 +378,11 @@ typedef struct s_value {
   char is_json_elem;    /* TRUE if expression is a JSON element access (auto-unboxable) */
   char is_file_read;    /* TRUE if expression is readFile(...) (auto-parseable to json) */
   int  class_id;        /* class ID when strict_type == stCLASS */
+  char is_task;         /* TRUE if expression is an async Task<T> result */
+  char task_inner_stype;/* unwrapped strict_type when awaited */
+  int  task_inner_class_id; /* unwrapped class_id when awaited */
+  char task_inner_is_string; /* unwrapped is_string when awaited */
+  int  task_inner_tag;  /* unwrapped tag when awaited */
   char own_expr;        /* oexNONE..oexVAR */
   struct s_symbol *own_sym; /* source symbol of move/clone/borrow */
 } value;
@@ -1085,6 +1092,7 @@ SC_VDECL int emit_stgbuf_idx;
 SC_VDECL int sc_need_slice_rt;
 SC_VDECL int sc_need_json_rt;
 SC_VDECL int sc_need_file_rt;
+SC_VDECL int sc_need_async_rt;
 SC_VDECL int sc_slice_rt_injected;
 SC_VDECL int sc_last_expr_ident;
 SC_VDECL int sc_last_expr_is_string;
@@ -1114,6 +1122,7 @@ SC_FUNC class_info_t *oop_get_class_at(int idx);
 SC_FUNC symbol *oop_find_dtor(class_info_t *cls);
 SC_FUNC int oop_has_any_dtor(class_info_t *cls);
 SC_FUNC void oop_emit_dtor_call(class_info_t *cls);
+SC_FUNC int oop_get_vtable_slot(const char *method_name);
 SC_FUNC int plunge_slice_runtime(void);
 SC_FUNC int is_slice_runtime_file(void *f);
 SC_FUNC char *read_slice_runtime_line(unsigned char *line, int num);

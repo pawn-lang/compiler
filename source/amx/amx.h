@@ -359,6 +359,10 @@ enum {
 
 #define AMX_EXEC_MAIN   (-1)    /* start at program entry point */
 #define AMX_EXEC_CONT   (-2)    /* continue from last address */
+#define AMX_EXEC_ADDR   (-3)    /* start at amx->cip with pushed params */
+
+#define AMX_VMHEAP_TAG  0x80000000
+void AMXAPI amx_SetVmHeapTranslator(cell *(*fn)(cell));
 
 #define AMX_USERTAG(a,b,c,d)    ((a) | ((b)<<8) | ((long)(c)<<16) | ((long)(d)<<24))
 

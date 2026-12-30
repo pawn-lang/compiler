@@ -1,0 +1,6 @@
+{
+  'test_type': 'runtime',
+  'output': """Async OK
+async_basic.amx returns 0""",
+  'should_fail': False
+}

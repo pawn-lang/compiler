@@ -130,6 +130,8 @@
   #define AMX_NO_MACRO_INSTR    /* JIT is incompatible with macro instructions */
 #endif
 
+static cell *(*g_vmheap_translate)(cell) = NULL;
+
 typedef enum {
   OP_NONE,              /* invalid opcode */
   OP_LOAD_PRI,
@@ -1963,6 +1965,8 @@ static const void * const amx_opcodelist[] = {
     reset_stk=amx->reset_stk;
     reset_hea=amx->reset_hea;
     cip=(cell *)(code + (int)amx->cip);
+  } else if (index==AMX_EXEC_ADDR) {
+    cip=(cell *)(code + (int)amx->cip);
   } else if (index<0) {
     return AMX_ERR_INDEX;
   } else {
@@ -3119,6 +3123,8 @@ int AMXAPI amx_Exec(AMX *amx, cell *retval, int index)
     reset_stk=amx->reset_stk;
     reset_hea=amx->reset_hea;
     cip=(cell *)(code + (int)amx->cip);
+  } else if (index==AMX_EXEC_ADDR) {
+    cip=(cell *)(code + (int)amx->cip);
   } else if (index<0) {
     return AMX_ERR_INDEX;
   } else {
@@ -3245,6 +3251,13 @@ int AMXAPI amx_Exec(AMX *amx, cell *retval, int index)
       alt=_R(data,offs);
       break;
     case OP_LOAD_I:
+      if ((pri & AMX_VMHEAP_TAG)!=0 && g_vmheap_translate!=NULL) {
+        cell *vp=g_vmheap_translate(pri);
+        if (vp==NULL)
+          ABORT(amx,AMX_ERR_MEMACCESS);
+        pri=*vp;
+        break;
+      }
       /* verify address */
       if (pri>=hea && pri<stk || (ucell)pri>=(ucell)amx->stp)
         ABORT(amx,AMX_ERR_MEMACCESS);
@@ -3318,6 +3331,13 @@ int AMXAPI amx_Exec(AMX *amx, cell *retval, int index)
       _W(data,offs,alt);
       break;
     case OP_STOR_I:
+      if ((alt & AMX_VMHEAP_TAG)!=0 && g_vmheap_translate!=NULL) {
+        cell *vp=g_vmheap_translate(alt);
+        if (vp==NULL)
+          ABORT(amx,AMX_ERR_MEMACCESS);
+        *vp=pri;
+        break;
+      }
       /* verify address */
       if (alt>=hea && alt<stk || (ucell)alt>=(ucell)amx->stp)
         ABORT(amx,AMX_ERR_MEMACCESS);
@@ -3342,6 +3362,13 @@ int AMXAPI amx_Exec(AMX *amx, cell *retval, int index)
       break;
     case OP_LIDX:
       offs=pri*sizeof(cell)+alt;
+      if ((offs & AMX_VMHEAP_TAG)!=0 && g_vmheap_translate!=NULL) {
+        cell *vp=g_vmheap_translate(offs);
+        if (vp==NULL)
+          ABORT(amx,AMX_ERR_MEMACCESS);
+        pri=*vp;
+        break;
+      }
       /* verify address */
       if (offs>=hea && offs<stk || (ucell)offs>=(ucell)amx->stp)
         ABORT(amx,AMX_ERR_MEMACCESS);
@@ -3945,6 +3972,7 @@ int AMXAPI amx_Exec(AMX *amx, cell *retval, int index)
       amx->frm=frm;
       amx->stk=stk;
       num=amx->callback(amx,offs,&pri,(cell *)(data+(int)stk));
+      if (amx->hea > hea) hea = amx->hea;
       if (num!=AMX_ERR_NONE) {
         if (num==AMX_ERR_SLEEP) {
           amx->pri=pri;
@@ -4230,12 +4258,27 @@ int AMXAPI amx_RaiseError(AMX *amx, int error)
 #endif /* AMX_RAISEERROR */
 
 #if defined AMX_GETADDR
+void AMXAPI amx_SetVmHeapTranslator(cell *(*fn)(cell))
+{
+  g_vmheap_translate = fn;
+}
+
+/*  amx_GetAddr */
 int AMXAPI amx_GetAddr(AMX *amx,cell amx_addr,cell **phys_addr)
 {
   AMX_HEADER *hdr;
   unsigned char *data;
 
   assert(amx!=NULL);
+  if ((amx_addr & AMX_VMHEAP_TAG)!=0 && g_vmheap_translate!=NULL) {
+    cell *vp=g_vmheap_translate(amx_addr);
+    if (vp==NULL) {
+      *phys_addr=NULL;
+      return AMX_ERR_MEMACCESS;
+    }
+    *phys_addr=vp;
+    return AMX_ERR_NONE;
+  }
   hdr=(AMX_HEADER *)amx->base;
   assert(hdr!=NULL);
   assert(hdr->magic==AMX_MAGIC);
