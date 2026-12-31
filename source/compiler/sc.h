@@ -110,6 +110,7 @@ typedef struct s_arginfo {  /* function argument info */
   char is_string;       /* TRUE if this argument is a dynamic string */
   char strict_type;     /* stNONE, stANY, stINT, stFLOAT, stBOOL, stSTRING, stJSON, stCLASS */
   int  class_id;        /* class ID when strict_type == stCLASS */
+  int  exact_class_id;  /* proven concrete class ID (0 = unknown) */
   char own_mode;        /* owNONE, owOWNED, owBORROWED */
   char own_mut;         /* TRUE for borrowed mutable (&mut) */
   char own_const;       /* TRUE for borrowed, const */
@@ -194,6 +195,9 @@ typedef struct s_symbol {
   char own_ret;                 /* owOWNED for functions returning an owned resource */
   int  own_decl_line;           /* line of ownership declaration (diagnostics) */
   int  own_decl_file;           /* file index of ownership declaration */
+  char has_constval;            /* TRUE if const scalar has compile-time constant initializer */
+  cell constval_init;           /* compile-time constant value when has_constval is TRUE */
+  int  exact_class_id;          /* proven concrete class ID for devirtualization (0 = unknown) */
 } symbol;
 
 /* Ownership qualifiers (opt-in, modern PAWNO) */
@@ -345,6 +349,7 @@ typedef struct s_class_info {
 
 #define flagDEPRECATED 0x01  /* symbol is deprecated (avoid use) */
 #define flagASYNC     0x02  /* function is async (returns Task<T>) */
+#define flagHASGOTO   0x04  /* function contains a goto statement */
 #define flagNAKED     0x10  /* function is naked */
 #define flagPREDEF    0x20  /* symbol is pre-defined; successor of uPREDEF */
 #define flagSLICE     0x40  /* symbol is a Go-style slice */
@@ -378,6 +383,7 @@ typedef struct s_value {
   char is_json_elem;    /* TRUE if expression is a JSON element access (auto-unboxable) */
   char is_file_read;    /* TRUE if expression is readFile(...) (auto-parseable to json) */
   int  class_id;        /* class ID when strict_type == stCLASS */
+  int  exact_class_id;  /* proven concrete class ID (0 = unknown) */
   char is_task;         /* TRUE if expression is an async Task<T> result */
   char task_inner_stype;/* unwrapped strict_type when awaited */
   int  task_inner_class_id; /* unwrapped class_id when awaited */
@@ -1094,13 +1100,37 @@ SC_VDECL int sc_need_json_rt;
 SC_VDECL int sc_need_file_rt;
 SC_VDECL int sc_need_async_rt;
 SC_VDECL int pc_vm_native;      /* -V+ enables VM-native C runtime; default FALSE (0-plugin omp/samp) */
+SC_VDECL int pc_size_report;    /* --size-report enables AMX size & optimization report */
+SC_VDECL int pc_size_report_top;/* max functions to list in --size-report (0 = all) */
+SC_VDECL int pc_opt_size;       /* -Os enables size optimization mode */
+
+typedef struct s_amx_opt_stats {
+  unsigned long total_amx_bytes;
+  unsigned long header_bytes;
+  unsigned long code_bytes;
+  unsigned long data_bytes;
+  unsigned long debug_bytes;
+  unsigned long instr_count;
+  unsigned long peephole_hits;
+  unsigned long peephole_bytes_saved;
+  unsigned long dce_funcs_removed;
+  unsigned long dce_cycles_removed;
+  unsigned long cfold_hits;
+  unsigned long cfg_bytes_saved;
+  unsigned long devirt_hits;
+  unsigned long own_elided;
+} AMX_OPT_STATS;
+SC_VDECL AMX_OPT_STATS opt_stats;
 SC_VDECL int sc_slice_rt_injected;
 SC_VDECL int sc_last_expr_ident;
+SC_VDECL cell sc_last_expr_constval;
 SC_VDECL int sc_last_expr_is_string;
 SC_VDECL int sc_last_expr_strict_type;
 SC_VDECL int sc_last_expr_is_json_elem;
 SC_VDECL int sc_last_expr_is_file_read;
 SC_VDECL int sc_last_expr_class_id;
+SC_VDECL int sc_last_expr_exact_class_id;
+SC_VDECL int sc_loop_depth;
 SC_VDECL int sc_last_expr_own_expr;
 SC_VDECL symbol *sc_last_expr_own_sym;
 SC_VDECL int sc_pending_own_mode;

@@ -602,7 +602,7 @@ static int declargs(symbol *sym,int chkshadow);
 static void doarg(char *name,int ident,int offset,int tags[],int numtags,
                   int fpublic,int fconst,int written,int chkshadow,arginfo *arg);
 static void make_report(symbol *root,FILE *log,char *sourcefile);
-static void reduce_referrers(symbol *root);
+static void reduce_referrers(symbol *root,int record_stats);
 static long max_stacksize(symbol *root,int *recursion);
 static int testsymbols(symbol *root,int level,int testlabs,int testconst);
 static void destructsymbols(symbol *root,int level);
@@ -612,6 +612,7 @@ static void parse_inline_func(void);
 static void statement(int *lastindent,int allow_decl);
 static void compound(int stmt_sameline,int starttok);
 static int test(int label,int parens,int invert);
+static int test_ex(int label,int parens,int invert,int skip_const_jump);
 static int doexpr(int comma,int chkeffect,int allowarray,int mark_endexpr,
                   int *tag,symbol **symptr,int chkfuncresult);
 static void doassert(void);
@@ -989,6 +990,11 @@ int pc_compile(int argc, char *argv[])
 
   /* set global variables to their initial value */
   binf=NULL;
+  memset(&opt_stats, 0, sizeof(opt_stats));
+  pc_size_report=FALSE;
+  pc_size_report_top=15;
+  pc_opt_size=FALSE;
+  sc_loop_depth=0;
   diag_init();
   cache_init();
   pch_init();
@@ -1073,8 +1079,8 @@ int pc_compile(int argc, char *argv[])
   } /* if */
   cache_flags_hash=cache_compute_flags_hash(VERSION_INT,(int)sizeof(cell),sc_debug,
                                             pc_optimize,sc_packstr,sc_needsemicolon,
-                                            sc_dataalign,(pc_compat | (pc_vm_native ? 2 : 0)),sc_ctrlchar_org,NULL);
-  if (!sc_asmfile && !sc_listing && strempty(errfname) && get_sourcefile(1)==NULL &&
+                                            sc_dataalign,(pc_compat | (pc_vm_native ? 2 : 0) | (pc_opt_size ? 4 : 0)),sc_ctrlchar_org,NULL);
+  if (!pc_size_report && !sc_asmfile && !sc_listing && strempty(errfname) && get_sourcefile(1)==NULL &&
       cache_get_mode()>=CACHE_AUTO) {
     if (cache_try_restore(inpfname,binfname,cache_flags_hash)) {
       cache_restored=1;
@@ -1115,7 +1121,7 @@ int pc_compile(int argc, char *argv[])
     if (cache_get_mode()==CACHE_MEM && !sc_listing)
       cache_stream_reset_for_record(&sc_pass_stream);
     /* reset "defined" flag of all functions and global variables */
-    reduce_referrers(&glbtab);
+    reduce_referrers(&glbtab,FALSE);
     delete_symbols(&glbtab,0,TRUE,FALSE);
     delete_heaplisttable();
     #if !defined NO_DEFINE
@@ -1242,7 +1248,7 @@ int pc_compile(int argc, char *argv[])
    */
 
   /* reset "defined" flag of all functions and global variables */
-  reduce_referrers(&glbtab);
+  reduce_referrers(&glbtab,TRUE);
   delete_symbols(&glbtab,0,TRUE,FALSE);
   #if !defined NO_DEFINE
     delete_substtable();
@@ -1359,6 +1365,101 @@ cleanup:
           pc_printf("=%ld cells (%s)\n", stacksize, format_mem_size(est_b, sbuf, sizeof(sbuf)));
         pc_printf("Total requirements:%14s\n", format_mem_size(hdr_b+code_b+data_b+stk_b, sbuf, sizeof(sbuf)));
       } /* if */
+      if (pc_size_report) {
+        typedef struct {
+          const char *name;
+          unsigned long size;
+          short usage;
+        } func_size_entry;
+        int fcount=0, fcap=64, fi, fj;
+        func_size_entry *flist=(func_size_entry *)malloc((size_t)fcap * sizeof(func_size_entry));
+        symbol *fsym;
+        unsigned long opt_saved=opt_stats.peephole_bytes_saved + opt_stats.cfg_bytes_saved;
+        unsigned long code_before=opt_stats.code_bytes + opt_saved;
+        double save_pct=(code_before>0) ? (100.0 * (double)opt_saved / (double)code_before) : 0.0;
+        char b1[64], b2[64];
+        pc_printf("\n=== AMX Size & Optimization Report ===\n");
+        pc_printf("Total AMX file size:   %14s (%lu bytes)%s\n",
+                  format_mem_size(opt_stats.total_amx_bytes, b1, sizeof(b1)),
+                  opt_stats.total_amx_bytes,
+                  sc_compress ? " [compressed]" : " [uncompressed]");
+        pc_printf("  Header & tables:     %14s (%lu bytes)\n",
+                  format_mem_size(opt_stats.header_bytes, b1, sizeof(b1)),
+                  opt_stats.header_bytes);
+        pc_printf("  Code section:        %14s (%lu bytes)\n",
+                  format_mem_size(opt_stats.code_bytes, b1, sizeof(b1)),
+                  opt_stats.code_bytes);
+        pc_printf("  Data section:        %14s (%lu bytes)\n",
+                  format_mem_size(opt_stats.data_bytes, b1, sizeof(b1)),
+                  opt_stats.data_bytes);
+        pc_printf("  Debug info:          %14s (%lu bytes)\n",
+                  format_mem_size(opt_stats.debug_bytes, b1, sizeof(b1)),
+                  opt_stats.debug_bytes);
+        pc_printf("Generated instructions:%14lu\n", opt_stats.instr_count);
+        pc_printf("Code before opt:       %14s (%lu bytes)\n",
+                  format_mem_size(code_before, b1, sizeof(b1)), code_before);
+        pc_printf("Code after opt:        %14s (%lu bytes)\n",
+                  format_mem_size(opt_stats.code_bytes, b2, sizeof(b2)), opt_stats.code_bytes);
+        pc_printf("Optimization savings:  %14s (%lu bytes, %.2f%%)\n",
+                  format_mem_size(opt_saved, b1, sizeof(b1)), opt_saved, save_pct);
+        pc_printf("  Peephole matches:    %14lu (%lu bytes saved)\n",
+                  opt_stats.peephole_hits, opt_stats.peephole_bytes_saved);
+        if (opt_stats.cfg_bytes_saved>0)
+          pc_printf("  CFG opt savings:     %14lu bytes\n", opt_stats.cfg_bytes_saved);
+        pc_printf("  Dead funcs skipped:  %14lu", opt_stats.dce_funcs_removed);
+        if (opt_stats.dce_cycles_removed>0)
+          pc_printf(" (%lu in unreachable cycles)", opt_stats.dce_cycles_removed);
+        pc_printf("\n");
+        if (opt_stats.cfold_hits>0)
+          pc_printf("  Const fold/prop:     %14lu\n", opt_stats.cfold_hits);
+        if (opt_stats.devirt_hits>0)
+          pc_printf("  OOP devirtualized:   %14lu\n", opt_stats.devirt_hits);
+        if (opt_stats.own_elided>0)
+          pc_printf("  Ownership elided:    %14lu\n", opt_stats.own_elided);
+        if (flist!=NULL) {
+          for (fsym=glbtab.next; fsym!=NULL; fsym=fsym->next) {
+            if (fsym->ident==iFUNCTN && (fsym->usage & uDEFINE)!=0 &&
+                (fsym->usage & uNATIVE)==0 &&
+                (fsym->usage & (uREAD | uPUBLIC))!=0 &&
+                fsym->codeaddr > fsym->addr) {
+              if (fcount>=fcap) {
+                int ncap=fcap*2;
+                func_size_entry *nlist=(func_size_entry *)realloc(flist, (size_t)ncap * sizeof(func_size_entry));
+                if (nlist==NULL) break;
+                flist=nlist;
+                fcap=ncap;
+              }
+              flist[fcount].name=fsym->name;
+              flist[fcount].size=(unsigned long)(fsym->codeaddr - fsym->addr);
+              flist[fcount].usage=fsym->usage;
+              fcount++;
+            }
+          }
+          for (fi=1; fi<fcount; fi++) {
+            func_size_entry key=flist[fi];
+            fj=fi-1;
+            while (fj>=0 && flist[fj].size < key.size) {
+              flist[fj+1]=flist[fj];
+              fj--;
+            }
+            flist[fj+1]=key;
+          }
+          {
+            int limit=(pc_size_report_top>0 && pc_size_report_top<fcount) ? pc_size_report_top : fcount;
+            pc_printf("Function code sizes (%d emitted, showing top %d):\n", fcount, limit);
+            for (fi=0; fi<limit; fi++) {
+              double fpct=(opt_stats.code_bytes>0)
+                          ? (100.0 * (double)flist[fi].size / (double)opt_stats.code_bytes) : 0.0;
+              const char *kind=((flist[fi].usage & uPUBLIC)!=0) ? "public" :
+                               (((flist[fi].usage & uSTOCK)!=0) ? "stock" : "local");
+              pc_printf("  %-32s %8lu bytes (%5.1f%%) [%s]\n",
+                        flist[fi].name, flist[fi].size, fpct, kind);
+            }
+          }
+          free(flist);
+        }
+        pc_printf("======================================\n");
+      } /* if (pc_size_report) */
       if (flag_exceed)
         error(106,pc_amxlimit+pc_amxram); /* this causes a jump back to label "cleanup" */
     } /* if */
@@ -1695,6 +1796,18 @@ static void parseoptions(int argc,char **argv,char *oname,char *ename,char *pnam
           sc_color_mode=COLOR_NEVER;
         else
           about();
+      } else if (strcmp(opt,"size-report")==0) {
+        pc_size_report=TRUE;
+        pc_size_report_top=15;
+      } else if (strncmp(opt,"size-report=",12)==0) {
+        const char *v=opt+12;
+        pc_size_report=TRUE;
+        if (strcmp(v,"all")==0)
+          pc_size_report_top=0;
+        else {
+          int n=atoi(v);
+          pc_size_report_top=(n>=0) ? n : 15;
+        }
       } else {
         about();
       }
@@ -1795,11 +1908,23 @@ static void parseoptions(int argc,char **argv,char *oname,char *ename,char *pnam
         if (oname)
           strlcpy(oname,option_value(ptr),_MAX_PATH); /* set name of (binary) output file */
         break;
-      case 'O':
-        pc_optimize=*option_value(ptr) - '0';
-        if (pc_optimize<sOPTIMIZE_NONE || pc_optimize>=sOPTIMIZE_NUMBER)
-          about();
+      case 'O': {
+        const char *ov=option_value(ptr);
+        if (*ov=='s' || *ov=='S') {
+          pc_opt_size=TRUE;
+          pc_optimize=sOPTIMIZE_DEFAULT;
+          sc_debug &= ~sSYMBOLIC;
+          #if AMX_COMPACTMARGIN > 2
+            sc_compress=TRUE;
+          #endif
+        } else {
+          pc_opt_size=FALSE;
+          pc_optimize=*ov - '0';
+          if (pc_optimize<sOPTIMIZE_NONE || pc_optimize>=sOPTIMIZE_NUMBER)
+            about();
+        }
         break;
+      }
       case 'p':
         if (pname)
           strlcpy(pname,option_value(ptr),_MAX_PATH); /* set name of implicit include file */
@@ -2170,6 +2295,7 @@ static void about(void)
     pc_printf("             0    no optimization\n");
     pc_printf("             1    JIT-compatible optimizations only\n");
     pc_printf("             2    full optimizations\n");
+    pc_printf("             s    optimize for smallest AMX size (compact encoding, no debug symbols)\n");
     pc_printf("         -p<name> set name of \"prefix\" file\n");
     pc_printf("         -R[+/-]  add detailed recursion report with call chains (default=%c)\n",pc_recursion ? '+' : '-');
 #if !defined SC_LIGHT
@@ -2182,6 +2308,8 @@ static void about(void)
     pc_printf("         -w<num>  disable a specific warning by its number\n");
     pc_printf("         -X<num>  abstract machine size limit in bytes\n");
     pc_printf("         -XD<num> abstract machine data/stack size limit in bytes\n");
+    pc_printf("         --size-report[=N|all] print AMX size and optimization statistics\n");
+    pc_printf("         -V[+/-]  use VM-native C runtime for amxrun/pawnruns (default=%c)\n", pc_vm_native ? '+' : '-');
     pc_printf("         -Z[+/-]  run in compatibility mode (default=%c)\n",pc_compat ? '+' : '-');
     pc_printf("         -E[+/-]  turn warnings in to errors\n");
     pc_printf("         -\\       use '\\' for escape characters\n");
@@ -3967,6 +4095,16 @@ static int declloc(int fstatic)
           } /* if */
           sym->usage |= uDEFINE;
           explicit_init=TRUE;
+          if (fconst && !is_slice && !is_string &&
+              stype!=stJSON && stype!=stCLASS && stype!=stTASK &&
+              sc_last_expr_ident==iCONSTEXPR &&
+              (tag==0 || tag==pc_addtag("bool"))) {
+            sym->has_constval=TRUE;
+            sym->constval_init=sc_last_expr_constval;
+          }
+          if (!fstatic && stype==stCLASS && sc_last_expr_exact_class_id>0) {
+            sym->exact_class_id=sc_last_expr_exact_class_id;
+          }
           if (own_mode != owNONE || sc_last_expr_own_expr != oexNONE ||
               (sc_last_expr_own_sym != NULL && sc_last_expr_own_sym->own_mode != owNONE)) {
             own_check_store(sym, sc_last_expr_own_expr, sc_last_expr_own_sym);
@@ -5555,6 +5693,7 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
   /* if this is a function that is not referred to (this can only be detected
    * in the second stage), shut code generation off */
   if (sc_status==statWRITE && (sym->usage & uREAD)==0 && !fpublic) {
+    opt_stats.dce_funcs_removed++;
     sc_status=statSKIP;
     cidx=code_idx;
     glbdecl=glb_declared;
@@ -5693,6 +5832,7 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
     sc_status=statWRITE;
     code_idx=cidx;
     glb_declared=glbdecl;
+    sym->codeaddr=sym->addr;
   } /* if */
   return TRUE;
 }
@@ -6630,7 +6770,7 @@ static void make_report(symbol *root,FILE *log,char *sourcefile)
  * "citron", but neither function "banana" nor "citron" are used by anyone
  * else, then, by inference, function "apple" is not used either.
  */
-static void reduce_referrers(symbol *root)
+static void reduce_referrers(symbol *root,int record_stats)
 {
   int i,restart;
   symbol *sym,*ref;
@@ -6669,6 +6809,116 @@ static void reduce_referrers(symbol *root)
     } /* for */
     /* after removing a symbol, check whether more can be removed */
   } while (restart>0);
+
+  /* Second phase: conservative root-based call-graph reachability to eliminate
+   * unreachable self-recursive and mutually recursive function cycles.
+   */
+  {
+    int fcount=0, fcap=64, idx, changed;
+    symbol **funcs=(symbol **)malloc((size_t)fcap * sizeof(symbol *));
+    unsigned char *live=NULL;
+    if (funcs!=NULL) {
+      for (sym=root->next; sym!=NULL; sym=sym->next) {
+        if (sym->parent==NULL && sym->ident==iFUNCTN) {
+          if (fcount>=fcap) {
+            int ncap=fcap*2;
+            symbol **nf=(symbol **)realloc(funcs, (size_t)ncap * sizeof(symbol *));
+            if (nf==NULL) { free(funcs); funcs=NULL; break; }
+            funcs=nf;
+            fcap=ncap;
+          }
+          funcs[fcount++]=sym;
+        }
+      }
+    }
+    if (funcs!=NULL && fcount>0) {
+      live=(unsigned char *)calloc((size_t)fcount, 1);
+      if (live!=NULL) {
+        /* Seed conservative roots: public, native, entry points, global refs,
+         * and any uREAD function with no recorded function referrers.
+         */
+        for (idx=0; idx<fcount; idx++) {
+          sym=funcs[idx];
+          if ((sym->usage & (uPUBLIC | uNATIVE | uGLOBALREF))!=0 ||
+              strcmp(sym->name, uMAINFUNC)==0 ||
+              strcmp(sym->name, uENTRYFUNC)==0 ||
+              ((sym->usage & uREAD)!=0 && !has_referrers(sym))) {
+            live[idx]=1;
+          }
+        }
+        /* Propagate liveness from roots along caller -> callee edges */
+        do {
+          changed=0;
+          for (idx=0; idx<fcount; idx++) {
+            if (live[idx])
+              continue;
+            sym=funcs[idx];
+            if ((sym->usage & uREAD)==0)
+              continue;
+            for (i=0; i<sym->numrefers; i++) {
+              symbol *caller=sym->refer[i];
+              int ci, found=0;
+              if (caller==NULL)
+                continue;
+              for (ci=0; ci<fcount; ci++) {
+                if (funcs[ci]==caller) {
+                  found=1;
+                  if (live[ci]) {
+                    live[idx]=1;
+                    changed=1;
+                  }
+                  break;
+                }
+              }
+              /* Conservatively preserve if referrer is unknown/external */
+              if (!found) {
+                live[idx]=1;
+                changed=1;
+              }
+              if (live[idx])
+                break;
+            }
+          }
+        } while (changed);
+
+        /* Prune unreachable cycle functions */
+        changed=0;
+        for (idx=0; idx<fcount; idx++) {
+          sym=funcs[idx];
+          if (!live[idx] && (sym->usage & uREAD)!=0 &&
+              (sym->usage & (uPUBLIC | uNATIVE | uGLOBALREF))==0 &&
+              strcmp(sym->name, uMAINFUNC)!=0 && strcmp(sym->name, uENTRYFUNC)!=0) {
+            sym->usage &= ~(uREAD | uWRITTEN);
+            if (record_stats)
+              opt_stats.dce_cycles_removed++;
+            changed=1;
+            for (ref=root->next; ref!=NULL; ref=ref->next) {
+              if (ref->parent!=NULL || ref->refer==NULL)
+                continue;
+              for (i=0; i<ref->numrefers; i++) {
+                if (ref->refer[i]==sym)
+                  ref->refer[i]=NULL;
+              }
+            }
+          }
+        }
+        /* Clear global variables/arrays referenced only by dead cycle functions */
+        if (changed) {
+          for (sym=root->next; sym!=NULL; sym=sym->next) {
+            if ((sym->ident==iVARIABLE || sym->ident==iARRAY) &&
+                (sym->usage & uPUBLIC)==0 &&
+                (sym->usage & uGLOBALREF)==0 &&
+                sym->parent==NULL &&
+                !has_referrers(sym)) {
+              sym->usage &= ~(uREAD | uWRITTEN);
+            }
+          }
+        }
+        free(live);
+      }
+      free(funcs);
+    }
+  }
 }
 
 #if !defined SC_LIGHT
@@ -7582,9 +7832,25 @@ static void compound(int stmt_sameline,int starttok)
       error(30,block_start);    /* compound block not closed at end of file */
       break;
     } else {
-      if (count_stmt>0 && (lastst==tRETURN || lastst==tBREAK || lastst==tCONTINUE || lastst==tENDLESS))
+      int is_unreach=(count_stmt>0 && (lastst==tRETURN || lastst==tBREAK || lastst==tCONTINUE || lastst==tENDLESS));
+      if (is_unreach)
         error(225);             /* unreachable code */
-      statement(&indent,TRUE);  /* do a statement */
+      if (is_unreach && pc_optimize>sOPTIMIZE_NONE && sc_status==statWRITE &&
+          (curfunc==NULL || (curfunc->flags & flagHASGOTO)==0)) {
+        cell saved_cidx=code_idx;
+        cell saved_glb=glb_declared;
+        int saved_lastst=lastst;
+        sc_status=statSKIP;
+        statement(&indent,TRUE);
+        sc_status=statWRITE;
+        if (code_idx>saved_cidx)
+          opt_stats.cfg_bytes_saved+=(unsigned long)(code_idx - saved_cidx);
+        code_idx=saved_cidx;
+        glb_declared=saved_glb;
+        lastst=saved_lastst;
+      } else {
+        statement(&indent,TRUE);  /* do a statement */
+      }
       count_stmt++;
     } /* if */
   } /* while */
@@ -7593,7 +7859,7 @@ static void compound(int stmt_sameline,int starttok)
     if (nestlevel >= 1 || (curfunc->flags & flagNAKED)==0)
       destructsymbols(&loctab,nestlevel);
   }
-  if (lastst!=tRETURN && lastst!=tGOTO)
+  if (lastst!=tRETURN && lastst!=tGOTO && lastst!=tBREAK && lastst!=tCONTINUE)
     if (nestlevel >= 1 || (curfunc->flags & flagNAKED)==0)
       modstk((int)(declared-save_decl)*sizeof(cell)); /* delete local variable space */
   testsymbols(&loctab,nestlevel,FALSE,TRUE);        /* look for unused block locals */
@@ -7682,6 +7948,11 @@ SC_FUNC int constexpr(cell *val,int *tag,symbol **symptr)
  */
 static int test(int label,int parens,int invert)
 {
+  return test_ex(label,parens,invert,FALSE);
+}
+
+static int test_ex(int label,int parens,int invert,int skip_const_jump)
+{
   int index,tok;
   cell cidx;
   int ident,tag;
@@ -7733,7 +8004,9 @@ static int test(int label,int parens,int invert)
       testtype=tENDLESS;
     } else {
       error(205);               /* redundant code: never executed */
-      jumplabel(label);
+      if (!skip_const_jump)
+        jumplabel(label);
+      testtype=-1;
     } /* if */
     if (localstaging) {
       stgout(0);                /* write "jumplabel" code */
@@ -7763,12 +8036,66 @@ static int doif(void)
   int flab1,flab2;
   int ifindent;
   int lastst_true;
+  int ctest;
+  int can_prune=(pc_optimize>sOPTIMIZE_NONE && sc_status==statWRITE &&
+                 (curfunc==NULL || (curfunc->flags & flagHASGOTO)==0));
 
   void *own_cp;
 
   ifindent=stmtindent;          /* save the indent of the "if" instruction */
   flab1=getlabel();             /* get label number for false branch */
-  test(flab1,TEST_THEN,FALSE);  /* get expression, branch to flab1 if false */
+  ctest=test_ex(flab1,TEST_THEN,FALSE,can_prune);  /* get expression, branch to flab1 if false */
+  if (can_prune && ctest==-1) {
+    /* Constant FALSE condition: skip emitting the dead 'then' branch */
+    cell saved_cidx=code_idx;
+    cell saved_glb=glb_declared;
+    opt_stats.cfold_hits++;
+    own_cp=own_checkpoint();
+    sc_status=statSKIP;
+    statement(NULL,FALSE);
+    sc_status=statWRITE;
+    code_idx=saved_cidx;
+    glb_declared=saved_glb;
+    if (!matchtoken(tELSE)) {
+      own_merge(own_cp);
+    } else {
+      void *own_cp_after_then;
+      if (stmtindent<ifindent && sc_tabsize>0)
+        error(217);
+      own_merge(own_cp);
+      own_cp_after_then=own_checkpoint();
+      statement(NULL,FALSE);
+      own_merge(own_cp_after_then);
+    }
+    return tIF;
+  }
+  if (can_prune && ctest==tENDLESS) {
+    /* Constant TRUE condition: emit 'then' directly, skip emitting dead 'else' */
+    opt_stats.cfold_hits++;
+    own_cp=own_checkpoint();
+    statement(NULL,FALSE);
+    if (!matchtoken(tELSE)) {
+      own_merge(own_cp);
+    } else {
+      cell saved_cidx=code_idx;
+      cell saved_glb=glb_declared;
+      void *own_cp_after_then;
+      lastst_true=lastst;
+      if (stmtindent<ifindent && sc_tabsize>0)
+        error(217);
+      own_merge(own_cp);
+      own_cp_after_then=own_checkpoint();
+      sc_status=statSKIP;
+      statement(NULL,FALSE);
+      sc_status=statWRITE;
+      code_idx=saved_cidx;
+      glb_declared=saved_glb;
+      own_merge(own_cp_after_then);
+      if (lastst==lastst_true)
+        return lastst;
+    }
+    return tIF;
+  }
   own_cp=own_checkpoint();
   statement(NULL,FALSE);        /* if true, do a statement */
   if (!matchtoken(tELSE)) {     /* if...else ? */
@@ -7782,7 +8109,7 @@ static int doif(void)
     if (stmtindent<ifindent && sc_tabsize>0)
       error(217);               /* loose indentation */
     flab2=getlabel();
-    if ((lastst!=tRETURN) && (lastst!=tGOTO))
+    if ((lastst!=tRETURN) && (lastst!=tGOTO) && (lastst!=tBREAK) && (lastst!=tCONTINUE))
       jumplabel(flab2);         /* "true" branch jumps around "else" clause, unless the "true" branch statement already jumped */
     own_merge(own_cp);
     own_cp_after_then=own_checkpoint();
@@ -7813,11 +8140,39 @@ static int dowhile(void)
    * tiniest loop, set it below the top of the loop
    */
   setline(TRUE);
-  endlessloop=test(wq[wqEXIT],TEST_DO,FALSE);/* branch to wq[wqEXIT] if false */
+  {
+    int can_prune=(pc_optimize>sOPTIMIZE_NONE && sc_status==statWRITE &&
+                   (curfunc==NULL || (curfunc->flags & flagHASGOTO)==0));
+    int ctest=test_ex(wq[wqEXIT],TEST_DO,FALSE,can_prune);
+    if (can_prune && ctest==-1) {
+      cell saved_cidx=code_idx;
+      cell saved_glb=glb_declared;
+      void *own_cp=own_checkpoint();
+      opt_stats.cfold_hits++;
+      own_enter_loop();
+      sc_status=statSKIP;
+      statement(NULL,FALSE);
+      sc_status=statWRITE;
+      if (code_idx>saved_cidx)
+        opt_stats.cfg_bytes_saved+=(unsigned long)(code_idx - saved_cidx);
+      code_idx=saved_cidx;
+      glb_declared=saved_glb;
+      own_leave_loop(own_cp);
+      endlessloop=0;
+      setlabel(wq[wqEXIT]);
+      delwhile();
+      retcode=tWHILE;
+      endlessloop=save_endlessloop;
+      return retcode;
+    }
+    endlessloop=(ctest==tENDLESS);
+  }
   {
     void *own_cp=own_checkpoint();
     own_enter_loop();
+    sc_loop_depth++;
     statement(NULL,FALSE);        /* if so, do a statement */
+    sc_loop_depth--;
     own_leave_loop(own_cp);
   }
   jumplabel(wq[wqLOOP]);        /* and loop to "while" start */
@@ -7845,7 +8200,9 @@ static int dodo(void)
   {
     void *own_cp=own_checkpoint();
     own_enter_loop();
+    sc_loop_depth++;
     statement(NULL,FALSE);
+    sc_loop_depth--;
     own_leave_loop(own_cp);
   }
   needtoken(tWHILE);
@@ -7930,7 +8287,9 @@ static int dofor(void)
   {
     void *own_cp=own_checkpoint();
     own_enter_loop();
+    sc_loop_depth++;
     statement(NULL,FALSE);
+    sc_loop_depth--;
     own_leave_loop(own_cp);
   }
   jumplabel(wq[wqLOOP]);
@@ -8366,6 +8725,9 @@ static void dogoto(void)
   char *st;
   cell val;
   symbol *sym;
+
+  if (curfunc!=NULL)
+    curfunc->flags |= flagHASGOTO;
 
   /* if we were inside an endless loop, assume that we jump out of it */
   endlessloop=0;

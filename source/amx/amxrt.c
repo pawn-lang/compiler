@@ -691,6 +691,72 @@ static cell AMX_NATIVE_CALL n_slice_clone(AMX *amx, const cell *params)
   return hdr;
 }
 
+/* __slice_reserve(mincap, s) */
+static cell AMX_NATIVE_CALL n_slice_reserve(AMX *amx, const cell *params)
+{
+  cell mincap, s, ndata, odata, hdr;
+  cell *hp = NULL, *odp = NULL, *ndp, *nhp;
+  cell cur_len, cur_cap;
+  if (params[0] < 2 * (cell)sizeof(cell)) return 0;
+  mincap = params[1];
+  s = params[2];
+  if (mincap <= 0) return s;
+  if (s == 0) {
+    ndata = vmheap_alloc_cells((size_t)mincap);
+    hdr = vmheap_alloc_cells(3);
+    nhp = vmheap_translate(hdr);
+    if (nhp == NULL) return 0;
+    nhp[0] = ndata;
+    nhp[1] = 0;
+    nhp[2] = mincap;
+    return hdr;
+  }
+  if (amx_GetAddr(amx, s, &hp) != AMX_ERR_NONE || hp == NULL) return s;
+  cur_len = hp[1];
+  cur_cap = hp[2];
+  if (cur_cap >= mincap) return s;
+  odata = hp[0];
+  ndata = vmheap_alloc_cells((size_t)mincap);
+  ndp = vmheap_translate(ndata);
+  if (ndp == NULL) return s;
+  if (cur_len > 0 && odata != 0 && amx_GetAddr(amx, odata, &odp) == AMX_ERR_NONE && odp != NULL)
+    memcpy(ndp, odp, (size_t)cur_len * sizeof(cell));
+  if (odata != 0) vmheap_free_addr(odata);
+  hp[0] = ndata;
+  hp[2] = mincap;
+  return s;
+}
+
+/* __slice_shrink(s) */
+static cell AMX_NATIVE_CALL n_slice_shrink(AMX *amx, const cell *params)
+{
+  cell s, ndata, odata;
+  cell *hp = NULL, *odp = NULL, *ndp;
+  cell cur_len, cur_cap;
+  if (params[0] < (cell)sizeof(cell) || params[1] == 0) return 0;
+  s = params[1];
+  if (amx_GetAddr(amx, s, &hp) != AMX_ERR_NONE || hp == NULL) return s;
+  cur_len = hp[1];
+  cur_cap = hp[2];
+  if (cur_cap <= cur_len) return s;
+  odata = hp[0];
+  if (cur_len <= 0) {
+    if (odata != 0) vmheap_free_addr(odata);
+    hp[0] = 0;
+    hp[2] = 0;
+    return s;
+  }
+  ndata = vmheap_alloc_cells((size_t)cur_len);
+  ndp = vmheap_translate(ndata);
+  if (ndp == NULL) return s;
+  if (odata != 0 && amx_GetAddr(amx, odata, &odp) == AMX_ERR_NONE && odp != NULL)
+    memcpy(ndp, odp, (size_t)cur_len * sizeof(cell));
+  if (odata != 0) vmheap_free_addr(odata);
+  hp[0] = ndata;
+  hp[2] = cur_len;
+  return s;
+}
+
 /* -------------------------------------------------------------------------
  * OOP Allocator & O(1) Virtual Method Table (VTable) Natives
  * ------------------------------------------------------------------------- */
@@ -881,6 +947,8 @@ static const AMX_NATIVE_INFO rt_natives[] = {
   { "__slice_lit_rev",    n_slice_lit_rev    },
   { "__slice_copy",       n_slice_copy       },
   { "__slice_clone",      n_slice_clone      },
+  { "__slice_reserve",    n_slice_reserve    },
+  { "__slice_shrink",     n_slice_shrink     },
   { "__oop_alloc",        n_oop_alloc        },
   { "__oop_set",          n_oop_set          },
   { "__oop_clone",        n_oop_clone        },

@@ -1,0 +1,7 @@
+{
+  'test_type': 'runtime',
+  'output': """OOP Devirt OK
+oop_devirt.amx returns 0""",
+  'should_fail': False,
+  'extra_args': ['-O1']
+}

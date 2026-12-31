@@ -1,0 +1,7 @@
+{
+  'test_type': 'runtime',
+  'output': """SizeReport OK
+size_report_basic.amx returns 0""",
+  'should_fail': False,
+  'extra_args': ['--size-report=3']
+}

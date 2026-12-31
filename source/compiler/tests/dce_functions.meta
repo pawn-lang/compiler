@@ -1,0 +1,6 @@
+{
+  'test_type': 'runtime',
+  'output': """DCE OK
+dce_functions.amx returns 0""",
+  'should_fail': False
+}

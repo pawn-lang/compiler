@@ -540,8 +540,18 @@ static int plnge(int *opstr,int opoff,int (*hier)(value *lval),value *lval,
   lvalue=plnge1(hier,lval);
   if (nextop(&opidx,opstr)==0)
     return lvalue;              /* no operator in "opstr" found */
-  if (lvalue)
-    rvalue(lval);
+  if (lvalue) {
+    if (pc_optimize>sOPTIMIZE_NONE && lval->ident==iVARIABLE &&
+        lval->sym!=NULL && lval->sym->has_constval &&
+        (lval->sym->usage & uCONST)!=0) {
+      markusage(lval->sym,uREAD);
+      lval->ident=iCONSTEXPR;
+      lval->constval=lval->sym->constval_init;
+      opt_stats.cfold_hits++;
+    } else {
+      rvalue(lval);
+    }
+  }
   count=0;
   do {
     if (chkbitwise && count++>0 && bitwise_opercount!=0)
@@ -658,8 +668,18 @@ static int plnge_rel(int *opstr,int opoff,int (*hier)(value *lval),value *lval)
   lvalue=plnge1(hier,lval);
   if (nextop(&opidx,opstr)==0)
     return lvalue;              /* no operator in "opstr" found */
-  if (lvalue)
-    rvalue(lval);
+  if (lvalue) {
+    if (pc_optimize>sOPTIMIZE_NONE && lval->ident==iVARIABLE &&
+        lval->sym!=NULL && lval->sym->has_constval &&
+        (lval->sym->usage & uCONST)!=0) {
+      markusage(lval->sym,uREAD);
+      lval->ident=iCONSTEXPR;
+      lval->constval=lval->sym->constval_init;
+      opt_stats.cfold_hits++;
+    } else {
+      rvalue(lval);
+    }
+  }
   count=0;
   lval->boolresult=TRUE;
   do {
@@ -708,27 +728,49 @@ static void plnge2(void (*oper)(void),
                    int (*hier)(value *lval),
                    value *lval1,value *lval2)
 {
-  int index;
-  cell cidx;
+  int index,alt_idx=-1;
+  cell cidx,alt_cidx=0;
 
   stgget(&index,&cidx);             /* mark position in code generator */
   if (lval1->ident==iCONSTEXPR) {   /* constant on left side; it is not yet loaded */
-    if (plnge1(hier,lval2))
-      rvalue(lval2);                /* load lvalue now */
-    else if (lval2->ident==iCONSTEXPR)
+    if (plnge1(hier,lval2)) {
+      if (pc_optimize>sOPTIMIZE_NONE && lval2->ident==iVARIABLE &&
+          lval2->sym!=NULL && lval2->sym->has_constval &&
+          (lval2->sym->usage & uCONST)!=0) {
+        markusage(lval2->sym,uREAD);
+        lval2->ident=iCONSTEXPR;
+        lval2->constval=lval2->sym->constval_init;
+        opt_stats.cfold_hits++;
+        ldconst(lval2->constval<<dbltest(oper,lval2,lval1),sPRI);
+      } else {
+        rvalue(lval2);                /* load lvalue now */
+      }
+    } else if (lval2->ident==iCONSTEXPR)
       ldconst(lval2->constval<<dbltest(oper,lval2,lval1),sPRI);
+    stgget(&alt_idx,&alt_cidx);
     ldconst(lval1->constval<<dbltest(oper,lval2,lval1),sALT);
                    /* ^ doubling of constants operating on integer addresses */
                    /*   is restricted to "add" and "subtract" operators */
   } else {                          /* non-constant on left side */
     pushreg(sPRI);
-    if (plnge1(hier,lval2))
-      rvalue(lval2);
+    if (plnge1(hier,lval2)) {
+      if (pc_optimize>sOPTIMIZE_NONE && lval2->ident==iVARIABLE &&
+          lval2->sym!=NULL && lval2->sym->has_constval &&
+          (lval2->sym->usage & uCONST)!=0) {
+        markusage(lval2->sym,uREAD);
+        lval2->ident=iCONSTEXPR;
+        lval2->constval=lval2->sym->constval_init;
+        opt_stats.cfold_hits++;
+      } else {
+        rvalue(lval2);
+      }
+    }
     if (lval2->ident==iCONSTEXPR) { /* constant on right side */
       if (commutative(oper)) {      /* test for commutative operators */
         value lvaltmp = {0};
         stgdel(index,cidx);         /* scratch pushreg() and constant fetch (then
                                      * fetch the constant again */
+        stgget(&alt_idx,&alt_cidx);
         ldconst(lval2->constval<<dbltest(oper,lval1,lval2),sALT);
         /* now, the primary register has the left operand and the secondary
          * register the right operand; swap the "lval" variables so that lval1
@@ -786,8 +828,71 @@ static void plnge2(void (*oper)(void),
       check_tagmismatch(lval1->tag,lval2->tag,FALSE,-1);
       lval1->constval=calc(lval1->constval,oper,lval2->constval,&lval1->boolresult);
     } else {
+      int folded=FALSE;
       check_tagmismatch(lval1->tag,lval2->tag,FALSE,-1);
-      (*oper)();                /* do the (signed) operation */
+      if (pc_optimize>sOPTIMIZE_NONE &&
+          dbltest(oper,lval1,lval2)==0 && dbltest(oper,lval2,lval1)==0) {
+        if (lval1->ident==iCONSTEXPR && alt_idx>=0) {
+          /* Constant in sALT (left-const or swapped commutative right-const), non-const in sPRI */
+          cell c=lval1->constval;
+          if ((oper==ob_add && c==0) ||
+              (oper==os_mult && c==1) ||
+              (oper==ob_or && c==0) ||
+              (oper==ob_xor && c==0) ||
+              (oper==ob_and && c==(cell)~0)) {
+            stgdel(alt_idx,alt_cidx);
+            folded=TRUE;
+          } else if ((oper==os_mult && c==0) || (oper==ob_and && c==0)) {
+            stgdel(alt_idx,alt_cidx);
+            ldconst(0,sPRI);
+            folded=TRUE;
+          } else if (oper==os_mult && c==-1) {
+            stgdel(alt_idx,alt_cidx);
+            neg();
+            folded=TRUE;
+          } else if (oper==os_mult && c>1 && ((ucell)c & ((ucell)c - 1))==0) {
+            int sh=0;
+            ucell u=(ucell)c;
+            while (u>1) { u>>=1; sh++; }
+            if (sh>=1 && sh<PAWN_CELL_SIZE-1) {
+              stgdel(alt_idx,alt_cidx);
+              stgwrite("\tshl.c.pri ");
+              outval(sh,TRUE);
+              code_idx+=opcodes(1)+opargs(1);
+              folded=TRUE;
+            }
+          }
+        } else if (lval2->ident==iCONSTEXPR) {
+          /* Non-commutative right-const: left operand was in sPRI before index/cidx */
+          cell c=lval2->constval;
+          if ((oper==ob_sub && c==0) ||
+              (oper==os_div && c==1) ||
+              ((oper==ob_sal || oper==os_sar || oper==ou_sar) && c==0)) {
+            stgdel(index,cidx);
+            folded=TRUE;
+          } else if (oper==os_div && c==-1) {
+            stgdel(index,cidx);
+            neg();
+            folded=TRUE;
+          } else if (oper==ob_sal && c>0 && c<PAWN_CELL_SIZE) {
+            stgdel(index,cidx);
+            stgwrite("\tshl.c.pri ");
+            outval(c,TRUE);
+            code_idx+=opcodes(1)+opargs(1);
+            folded=TRUE;
+          } else if (oper==ou_sar && c>0 && c<PAWN_CELL_SIZE) {
+            stgdel(index,cidx);
+            stgwrite("\tshr.c.pri ");
+            outval(c,TRUE);
+            code_idx+=opcodes(1)+opargs(1);
+            folded=TRUE;
+          }
+        }
+      }
+      if (folded)
+        opt_stats.cfold_hits++;
+      else
+        (*oper)();                /* do the (signed) operation */
       lval1->ident=iEXPRESSION;
     } /* if */
   } /* if */
@@ -877,11 +982,13 @@ SC_FUNC int expression(cell *val,int *tag,symbol **symptr,int chkfuncresult)
   if (chkfuncresult)
     checkfunction(&lval);
   sc_last_expr_ident=lval.ident;
+  sc_last_expr_constval=(lval.ident==iCONSTEXPR) ? lval.constval : 0;
   sc_last_expr_is_string=lval.is_string;
   sc_last_expr_strict_type=lval.strict_type;
   sc_last_expr_is_json_elem=lval.is_json_elem;
   sc_last_expr_is_file_read=lval.is_file_read;
   sc_last_expr_class_id=lval.class_id;
+  sc_last_expr_exact_class_id=lval.exact_class_id;
   sc_last_expr_own_expr=lval.own_expr;
   sc_last_expr_own_sym=lval.own_sym;
   return lval.ident;
@@ -1054,6 +1161,8 @@ static int hier14(value *lval1)
 
   /* if we get here, it was an assignment; first check a few special cases
    * and then the general */
+  if (lval1->sym!=NULL)
+    lval1->sym->exact_class_id=0;
   if (lval1->ident==iARRAYCHAR) {
     /* special case, assignment to packed character in a cell is permitted */
     lvalue=TRUE;
@@ -2029,8 +2138,26 @@ restart:
           call_slice_rt("__oop_push_this",1);
           sc_method_has_this=TRUE;
           if (m->is_virtual) {
-            sc_vdisp_cls=cls;
-            sc_vdisp_method=m->name;
+            int devirt=FALSE;
+            if (pc_optimize>sOPTIMIZE_NONE && lval1->exact_class_id>0) {
+              class_info_t *ecls=oop_find_class_by_id(lval1->exact_class_id);
+              if (ecls!=NULL && !ecls->is_interface) {
+                class_method_t *em=oop_find_method(ecls,mname);
+                if (em!=NULL) {
+                  symbol *esym=findglb(em->mangled,sGLOBAL);
+                  if (esym!=NULL) {
+                    msym=esym;
+                    devirt=TRUE;
+                    if (sc_status==statWRITE)
+                      opt_stats.devirt_hits++;
+                  }
+                }
+              }
+            }
+            if (!devirt) {
+              sc_vdisp_cls=cls;
+              sc_vdisp_method=m->name;
+            }
           }
           callfunction(msym,lval1,TRUE);
           lvalue=FALSE;
@@ -2479,6 +2606,11 @@ static int primary(value *lval)
         lval->is_string=(char)((sym->flags & flagSTRING)!=0);
         lval->strict_type=sym->strict_type;
         lval->class_id=sym->class_id;
+        if (sym->exact_class_id>0 && sym->vclass==sLOCAL &&
+            ((sym->own_mode==owOWNED || (sym->usage & uCONST)!=0) ||
+             (sc_loop_depth==0 && (curfunc==NULL || (curfunc->flags & flagHASGOTO)==0)))) {
+          lval->exact_class_id=sym->exact_class_id;
+        }
         if (sym->own_mode!=owNONE) {
           lval->own_expr=oexVAR;
           lval->own_sym=sym;
@@ -3211,6 +3343,36 @@ static int primary(value *lval)
         lval->is_slice=FALSE;
         return FALSE;
       } /* if */
+      if (strcmp(st,"reserve")==0 && matchtoken('(')) {
+        value vs,vcap;
+        sc_need_slice_rt=TRUE;
+        if (hier14(&vs))
+          rvalue(&vs);
+        pushreg(sPRI);
+        needtoken(',');
+        if (hier14(&vcap))
+          rvalue(&vcap);
+        pushreg(sPRI);
+        needtoken(')');
+        call_slice_rt("__slice_reserve",2);
+        lval->ident=iEXPRESSION;
+        lval->tag=vs.tag;
+        lval->is_slice=TRUE;
+        return FALSE;
+      } /* if */
+      if (strcmp(st,"shrink_to_fit")==0 && matchtoken('(')) {
+        value vs;
+        sc_need_slice_rt=TRUE;
+        if (hier14(&vs))
+          rvalue(&vs);
+        needtoken(')');
+        pushreg(sPRI);
+        call_slice_rt("__slice_shrink",1);
+        lval->ident=iEXPRESSION;
+        lval->tag=vs.tag;
+        lval->is_slice=TRUE;
+        return FALSE;
+      } /* if */
       if (!sc_allowproccall)
         return error_suggest(17,st,NULL,estSYMBOL,esfVARCONST); /* undefined symbol */
       /* an unknown symbol, but used in a way compatible with the "procedure
@@ -3346,6 +3508,7 @@ static int primary(value *lval)
     lval->ident=iEXPRESSION;
     lval->strict_type=stCLASS;
     lval->class_id=cls->id;
+    lval->exact_class_id=cls->id;
     lval->own_expr=oexFRESH;
     return FALSE;
   } /* if (tok==tNEW) */
@@ -3524,6 +3687,7 @@ static void clear_value(value *lval)
   lval->is_json_elem=FALSE;
   lval->is_file_read=FALSE;
   lval->class_id=0;
+  lval->exact_class_id=0;
   lval->is_task=FALSE;
   lval->task_inner_stype=stNONE;
   lval->task_inner_class_id=0;

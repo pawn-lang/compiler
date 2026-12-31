@@ -246,6 +246,38 @@ SC_FUNC void own_register(symbol *sym, int mode, int is_mut, int is_const)
   sym->own_decl_file = own_file_id();
   if (mode == owBORROWED)
     sc_need_slice_rt = TRUE;
+  if (mode == owOWNED && sc_status == statFIRST) {
+    if (sym->strict_type == stJSON) {
+      symbol *fs = own_find_runtime("__json_destroy");
+      if (fs != NULL) markusage(fs, uREAD);
+    } else if ((sym->flags & flagSTRING) != 0) {
+      symbol *fs = own_find_runtime("__str_free");
+      if (fs != NULL) markusage(fs, uREAD);
+    } else {
+      symbol *fs = own_find_runtime("__rt_heap_free");
+      if (fs != NULL) markusage(fs, uREAD);
+      if (sym->strict_type == stCLASS) {
+        class_info_t *cls = oop_find_class_by_id(sym->class_id);
+        if (cls != NULL && oop_has_any_dtor(cls)) {
+          symbol *pt = own_find_runtime("__oop_push_this");
+          symbol *pp = own_find_runtime("__oop_pop_this");
+          symbol *bd = oop_find_dtor(cls);
+          int ci, ncls = oop_get_class_count();
+          if (pt != NULL) markusage(pt, uREAD);
+          if (pp != NULL) markusage(pp, uREAD);
+          if (bd != NULL) markusage(bd, uREAD);
+          for (ci = 0; ci < ncls; ci++) {
+            class_info_t *sub = oop_get_class_at(ci);
+            if (sub != NULL && oop_is_subclass(sub->id, cls->id)) {
+              symbol *sd = oop_find_dtor(sub);
+              if (sd != NULL)
+                markusage(sd, uREAD);
+            }
+          }
+        }
+      }
+    }
+  }
   if (!g_active)
     return;
   e = own_find(sym);
@@ -806,14 +838,45 @@ SC_FUNC void own_emit_destroy(symbol *sym)
   } else if (sym->strict_type == stCLASS &&
              (cls = oop_find_class_by_id(sym->class_id)) != NULL &&
              oop_has_any_dtor(cls)) {
-    /* Save obj in __oop_push_this, call dtor(obj) (virtual if overridden), restore obj, free heap block */
-    sc_need_slice_rt = TRUE;
-    pushreg(sPRI);
-    own_call_slice_rt("__oop_push_this", 1); /* returns obj in PRI */
-    oop_emit_dtor_call(cls);
-    own_call_slice_rt("__oop_pop_this", 0);  /* restores obj in PRI */
-    pushreg(sPRI);
-    own_emit_rt_call("__rt_heap_free", 1);
+    class_info_t *ecls = (pc_optimize > sOPTIMIZE_NONE && sym->exact_class_id > 0)
+                         ? oop_find_class_by_id(sym->exact_class_id) : NULL;
+    if (ecls != NULL && !ecls->is_interface && !oop_has_any_dtor(ecls)) {
+      /* Concrete subclass has no destructor: skip __oop_push_this/dtor/__oop_pop_this */
+      sc_need_slice_rt = TRUE;
+      pushreg(sPRI);
+      own_emit_rt_call("__rt_heap_free", 1);
+      if (sc_status == statWRITE)
+        opt_stats.own_elided++;
+    } else if (ecls != NULL && !ecls->is_interface && ecls->has_destructor) {
+      /* Devirtualize destructor call directly to concrete class */
+      symbol *dsym = findglb(ecls->dtor_mangled, sGLOBAL);
+      sc_need_slice_rt = TRUE;
+      pushreg(sPRI);
+      own_call_slice_rt("__oop_push_this", 1);
+      if (dsym != NULL && dsym->ident == iFUNCTN) {
+        pushreg(sPRI);
+        pushval(sizeof(cell));
+        ffcall(dsym, NULL, 1);
+        if (sc_status != statSKIP)
+          markusage(dsym, uREAD);
+        if (sc_status == statWRITE)
+          opt_stats.own_elided++;
+      } else {
+        oop_emit_dtor_call(cls);
+      }
+      own_call_slice_rt("__oop_pop_this", 0);
+      pushreg(sPRI);
+      own_emit_rt_call("__rt_heap_free", 1);
+    } else {
+      /* Save obj in __oop_push_this, call dtor(obj) (virtual if overridden), restore obj, free heap block */
+      sc_need_slice_rt = TRUE;
+      pushreg(sPRI);
+      own_call_slice_rt("__oop_push_this", 1); /* returns obj in PRI */
+      oop_emit_dtor_call(cls);
+      own_call_slice_rt("__oop_pop_this", 0);  /* restores obj in PRI */
+      pushreg(sPRI);
+      own_emit_rt_call("__rt_heap_free", 1);
+    }
   } else {
     sc_need_slice_rt = TRUE;
     pushreg(sPRI);
@@ -874,23 +937,30 @@ SC_FUNC void own_scope_cleanup(int level)
     }
   }
   /* 3. Deterministically destroy live owned locals in reverse declaration order. */
-  for (i = g_count - 1; i >= 0; i--) {
-    own_entry_t *e = &g_entries[i];
-    int match = (level < 0) ? (e->scope >= 0) : (e->scope == level);
-    if (!match)
-      continue;
-    if (e->own_mode == owOWNED && e->state == OWN_ST_LIVE) {
-      if (!saved) {
-        pushreg(sPRI);
-        saved = TRUE;
+  {
+    int need_save_pri = (level < 0 || pc_optimize == sOPTIMIZE_NONE);
+    int destroyed_any = FALSE;
+    for (i = g_count - 1; i >= 0; i--) {
+      own_entry_t *e = &g_entries[i];
+      int match = (level < 0) ? (e->scope >= 0) : (e->scope == level);
+      if (!match)
+        continue;
+      if (e->own_mode == owOWNED && e->state == OWN_ST_LIVE) {
+        if (need_save_pri && !saved) {
+          pushreg(sPRI);
+          saved = TRUE;
+        }
+        own_emit_destroy(e->sym);
+        e->state = OWN_ST_DESTROYED;
+        e->move_line = fline;
+        destroyed_any = TRUE;
       }
-      own_emit_destroy(e->sym);
-      e->state = OWN_ST_DESTROYED;
-      e->move_line = fline;
     }
+    if (destroyed_any && !need_save_pri && sc_status == statWRITE)
+      opt_stats.own_elided++;
+    if (saved)
+      popreg(sPRI);
   }
-  if (saved)
-    popreg(sPRI);
   /* 4. Remove entries belonging to this scope. */
   for (i = g_count - 1; i >= 0; i--) {
     own_entry_t *e = &g_entries[i];
