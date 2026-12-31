@@ -989,6 +989,9 @@ int pc_compile(int argc, char *argv[])
 
   /* set global variables to their initial value */
   binf=NULL;
+  memset(&opt_stats, 0, sizeof(opt_stats));
+  pc_size_report=FALSE;
+  pc_size_report_top=15;
   diag_init();
   cache_init();
   pch_init();
@@ -1074,7 +1077,7 @@ int pc_compile(int argc, char *argv[])
   cache_flags_hash=cache_compute_flags_hash(VERSION_INT,(int)sizeof(cell),sc_debug,
                                             pc_optimize,sc_packstr,sc_needsemicolon,
                                             sc_dataalign,(pc_compat | (pc_vm_native ? 2 : 0)),sc_ctrlchar_org,NULL);
-  if (!sc_asmfile && !sc_listing && strempty(errfname) && get_sourcefile(1)==NULL &&
+  if (!pc_size_report && !sc_asmfile && !sc_listing && strempty(errfname) && get_sourcefile(1)==NULL &&
       cache_get_mode()>=CACHE_AUTO) {
     if (cache_try_restore(inpfname,binfname,cache_flags_hash)) {
       cache_restored=1;
@@ -1359,6 +1362,99 @@ cleanup:
           pc_printf("=%ld cells (%s)\n", stacksize, format_mem_size(est_b, sbuf, sizeof(sbuf)));
         pc_printf("Total requirements:%14s\n", format_mem_size(hdr_b+code_b+data_b+stk_b, sbuf, sizeof(sbuf)));
       } /* if */
+      if (pc_size_report) {
+        typedef struct {
+          const char *name;
+          unsigned long size;
+          short usage;
+        } func_size_entry;
+        int fcount=0, fcap=64, fi, fj;
+        func_size_entry *flist=(func_size_entry *)malloc((size_t)fcap * sizeof(func_size_entry));
+        symbol *fsym;
+        unsigned long opt_saved=opt_stats.peephole_bytes_saved + opt_stats.cfg_bytes_saved;
+        unsigned long code_before=opt_stats.code_bytes + opt_saved;
+        double save_pct=(code_before>0) ? (100.0 * (double)opt_saved / (double)code_before) : 0.0;
+        char b1[64], b2[64];
+        pc_printf("\n=== AMX Size & Optimization Report ===\n");
+        pc_printf("Total AMX file size:   %14s (%lu bytes)%s\n",
+                  format_mem_size(opt_stats.total_amx_bytes, b1, sizeof(b1)),
+                  opt_stats.total_amx_bytes,
+                  sc_compress ? " [compressed]" : " [uncompressed]");
+        pc_printf("  Header & tables:     %14s (%lu bytes)\n",
+                  format_mem_size(opt_stats.header_bytes, b1, sizeof(b1)),
+                  opt_stats.header_bytes);
+        pc_printf("  Code section:        %14s (%lu bytes)\n",
+                  format_mem_size(opt_stats.code_bytes, b1, sizeof(b1)),
+                  opt_stats.code_bytes);
+        pc_printf("  Data section:        %14s (%lu bytes)\n",
+                  format_mem_size(opt_stats.data_bytes, b1, sizeof(b1)),
+                  opt_stats.data_bytes);
+        pc_printf("  Debug info:          %14s (%lu bytes)\n",
+                  format_mem_size(opt_stats.debug_bytes, b1, sizeof(b1)),
+                  opt_stats.debug_bytes);
+        pc_printf("Generated instructions:%14lu\n", opt_stats.instr_count);
+        pc_printf("Code before opt:       %14s (%lu bytes)\n",
+                  format_mem_size(code_before, b1, sizeof(b1)), code_before);
+        pc_printf("Code after opt:        %14s (%lu bytes)\n",
+                  format_mem_size(opt_stats.code_bytes, b2, sizeof(b2)), opt_stats.code_bytes);
+        pc_printf("Optimization savings:  %14s (%lu bytes, %.2f%%)\n",
+                  format_mem_size(opt_saved, b1, sizeof(b1)), opt_saved, save_pct);
+        pc_printf("  Peephole matches:    %14lu (%lu bytes saved)\n",
+                  opt_stats.peephole_hits, opt_stats.peephole_bytes_saved);
+        if (opt_stats.cfg_bytes_saved>0)
+          pc_printf("  CFG opt savings:     %14lu bytes\n", opt_stats.cfg_bytes_saved);
+        pc_printf("  Dead funcs skipped:  %14lu", opt_stats.dce_funcs_removed);
+        if (opt_stats.dce_cycles_removed>0)
+          pc_printf(" (%lu in unreachable cycles)", opt_stats.dce_cycles_removed);
+        pc_printf("\n");
+        if (opt_stats.cfold_hits>0)
+          pc_printf("  Const fold/prop:     %14lu\n", opt_stats.cfold_hits);
+        if (opt_stats.devirt_hits>0)
+          pc_printf("  OOP devirtualized:   %14lu\n", opt_stats.devirt_hits);
+        if (opt_stats.own_elided>0)
+          pc_printf("  Ownership elided:    %14lu\n", opt_stats.own_elided);
+        if (flist!=NULL) {
+          for (fsym=glbtab.next; fsym!=NULL; fsym=fsym->next) {
+            if (fsym->ident==iFUNCTN && (fsym->usage & uDEFINE)!=0 &&
+                (fsym->usage & uNATIVE)==0 && fsym->codeaddr > fsym->addr) {
+              if (fcount>=fcap) {
+                int ncap=fcap*2;
+                func_size_entry *nlist=(func_size_entry *)realloc(flist, (size_t)ncap * sizeof(func_size_entry));
+                if (nlist==NULL) break;
+                flist=nlist;
+                fcap=ncap;
+              }
+              flist[fcount].name=fsym->name;
+              flist[fcount].size=(unsigned long)(fsym->codeaddr - fsym->addr);
+              flist[fcount].usage=fsym->usage;
+              fcount++;
+            }
+          }
+          for (fi=1; fi<fcount; fi++) {
+            func_size_entry key=flist[fi];
+            fj=fi-1;
+            while (fj>=0 && flist[fj].size < key.size) {
+              flist[fj+1]=flist[fj];
+              fj--;
+            }
+            flist[fj+1]=key;
+          }
+          {
+            int limit=(pc_size_report_top>0 && pc_size_report_top<fcount) ? pc_size_report_top : fcount;
+            pc_printf("Function code sizes (%d emitted, showing top %d):\n", fcount, limit);
+            for (fi=0; fi<limit; fi++) {
+              double fpct=(opt_stats.code_bytes>0)
+                          ? (100.0 * (double)flist[fi].size / (double)opt_stats.code_bytes) : 0.0;
+              const char *kind=((flist[fi].usage & uPUBLIC)!=0) ? "public" :
+                               (((flist[fi].usage & uSTOCK)!=0) ? "stock" : "local");
+              pc_printf("  %-32s %8lu bytes (%5.1f%%) [%s]\n",
+                        flist[fi].name, flist[fi].size, fpct, kind);
+            }
+          }
+          free(flist);
+        }
+        pc_printf("======================================\n");
+      } /* if (pc_size_report) */
       if (flag_exceed)
         error(106,pc_amxlimit+pc_amxram); /* this causes a jump back to label "cleanup" */
     } /* if */
@@ -1695,6 +1791,18 @@ static void parseoptions(int argc,char **argv,char *oname,char *ename,char *pnam
           sc_color_mode=COLOR_NEVER;
         else
           about();
+      } else if (strcmp(opt,"size-report")==0) {
+        pc_size_report=TRUE;
+        pc_size_report_top=15;
+      } else if (strncmp(opt,"size-report=",12)==0) {
+        const char *v=opt+12;
+        pc_size_report=TRUE;
+        if (strcmp(v,"all")==0)
+          pc_size_report_top=0;
+        else {
+          int n=atoi(v);
+          pc_size_report_top=(n>=0) ? n : 15;
+        }
       } else {
         about();
       }
@@ -2182,6 +2290,8 @@ static void about(void)
     pc_printf("         -w<num>  disable a specific warning by its number\n");
     pc_printf("         -X<num>  abstract machine size limit in bytes\n");
     pc_printf("         -XD<num> abstract machine data/stack size limit in bytes\n");
+    pc_printf("         --size-report[=N|all] print AMX size and optimization statistics\n");
+    pc_printf("         -V[+/-]  use VM-native C runtime for amxrun/pawnruns (default=%c)\n", pc_vm_native ? '+' : '-');
     pc_printf("         -Z[+/-]  run in compatibility mode (default=%c)\n",pc_compat ? '+' : '-');
     pc_printf("         -E[+/-]  turn warnings in to errors\n");
     pc_printf("         -\\       use '\\' for escape characters\n");
@@ -5555,6 +5665,7 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
   /* if this is a function that is not referred to (this can only be detected
    * in the second stage), shut code generation off */
   if (sc_status==statWRITE && (sym->usage & uREAD)==0 && !fpublic) {
+    opt_stats.dce_funcs_removed++;
     sc_status=statSKIP;
     cidx=code_idx;
     glbdecl=glb_declared;

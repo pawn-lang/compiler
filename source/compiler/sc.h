@@ -1094,6 +1094,26 @@ SC_VDECL int sc_need_json_rt;
 SC_VDECL int sc_need_file_rt;
 SC_VDECL int sc_need_async_rt;
 SC_VDECL int pc_vm_native;      /* -V+ enables VM-native C runtime; default FALSE (0-plugin omp/samp) */
+SC_VDECL int pc_size_report;    /* --size-report enables AMX size & optimization report */
+SC_VDECL int pc_size_report_top;/* max functions to list in --size-report (0 = all) */
+
+typedef struct s_amx_opt_stats {
+  unsigned long total_amx_bytes;
+  unsigned long header_bytes;
+  unsigned long code_bytes;
+  unsigned long data_bytes;
+  unsigned long debug_bytes;
+  unsigned long instr_count;
+  unsigned long peephole_hits;
+  unsigned long peephole_bytes_saved;
+  unsigned long dce_funcs_removed;
+  unsigned long dce_cycles_removed;
+  unsigned long cfold_hits;
+  unsigned long cfg_bytes_saved;
+  unsigned long devirt_hits;
+  unsigned long own_elided;
+} AMX_OPT_STATS;
+SC_VDECL AMX_OPT_STATS opt_stats;
 SC_VDECL int sc_slice_rt_injected;
 SC_VDECL int sc_last_expr_ident;
 SC_VDECL int sc_last_expr_is_string;

@@ -1078,8 +1078,11 @@ SC_FUNC int assemble(FILE *fout,FILE *fin)
       i=findopcode(instr,(int)(params-instr));
       if (opcodelist[i].name==NULL)
         error(104, stripwhitespace(instr)); /* invalid assembler instruction */
-      if (opcodelist[i].segment==pass)
+      if (opcodelist[i].segment==pass) {
+        if (pass==sIN_CSEG && opcodelist[i].opcode!=0)
+          opt_stats.instr_count++;
         opcodelist[i].func(fout,skipwhitespace(params),opcodelist[i].opcode);
+      }
     } /* while */
   } /* for */
   if (bytes_out-bytes_in>0)
@@ -1092,10 +1095,19 @@ SC_FUNC int assemble(FILE *fout,FILE *fin)
     #endif
   } /* if */
 
-  if (sc_compress)
-    hdr.size=pc_lengthbin(fout);/* get this value before appending debug info */
-  if (!writeerror && (sc_debug & sSYMBOLIC)!=0)
-    append_dbginfo(fout);       /* optionally append debug file */
+  {
+    unsigned long size_before_dbg=(unsigned long)pc_lengthbin(fout);
+    if (sc_compress)
+      hdr.size=(int32_t)size_before_dbg;/* get this value before appending debug info */
+    if (!writeerror && (sc_debug & sSYMBOLIC)!=0)
+      append_dbginfo(fout);       /* optionally append debug file */
+    opt_stats.total_amx_bytes=(unsigned long)pc_lengthbin(fout);
+    opt_stats.header_bytes=(unsigned long)hdr.cod;
+    opt_stats.code_bytes=(unsigned long)(hdr.dat - hdr.cod);
+    opt_stats.data_bytes=(unsigned long)(hdr.hea - hdr.dat);
+    opt_stats.debug_bytes=(opt_stats.total_amx_bytes > size_before_dbg)
+                          ? (opt_stats.total_amx_bytes - size_before_dbg) : 0UL;
+  }
 
   if (writeerror)
     error(101,"disk full");

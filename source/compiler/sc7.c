@@ -1878,6 +1878,9 @@ static void stgopt(char *start,char *end,int (*outputfunc)(char *str))
               end-=match_length-repl_length;
               free(replace);
               code_idx-=sequences[seq].savesize;
+              opt_stats.peephole_hits++;
+              if (sequences[seq].savesize>0)
+                opt_stats.peephole_bytes_saved+=(unsigned long)sequences[seq].savesize;
               seq=0;                      /* restart search for matches */
               matches++;
             } else {
