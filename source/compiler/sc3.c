@@ -3343,6 +3343,36 @@ static int primary(value *lval)
         lval->is_slice=FALSE;
         return FALSE;
       } /* if */
+      if (strcmp(st,"reserve")==0 && matchtoken('(')) {
+        value vs,vcap;
+        sc_need_slice_rt=TRUE;
+        if (hier14(&vs))
+          rvalue(&vs);
+        pushreg(sPRI);
+        needtoken(',');
+        if (hier14(&vcap))
+          rvalue(&vcap);
+        pushreg(sPRI);
+        needtoken(')');
+        call_slice_rt("__slice_reserve",2);
+        lval->ident=iEXPRESSION;
+        lval->tag=vs.tag;
+        lval->is_slice=TRUE;
+        return FALSE;
+      } /* if */
+      if (strcmp(st,"shrink_to_fit")==0 && matchtoken('(')) {
+        value vs;
+        sc_need_slice_rt=TRUE;
+        if (hier14(&vs))
+          rvalue(&vs);
+        needtoken(')');
+        pushreg(sPRI);
+        call_slice_rt("__slice_shrink",1);
+        lval->ident=iEXPRESSION;
+        lval->tag=vs.tag;
+        lval->is_slice=TRUE;
+        return FALSE;
+      } /* if */
       if (!sc_allowproccall)
         return error_suggest(17,st,NULL,estSYMBOL,esfVARCONST); /* undefined symbol */
       /* an unknown symbol, but used in a way compatible with the "procedure
