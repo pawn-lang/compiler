@@ -135,6 +135,22 @@ SC_FUNC void clearstk(void)
   assert(stktop==0);
 }
 
+static int isdirsep(char c)
+{
+  return c=='/' || c=='\\' || c==DIRSEP_CHAR;
+}
+
+static char *lastdirsep(char *path)
+{
+  char *last=NULL;
+  for (; *path!='\0'; path++) {
+    if (isdirsep(*path)) {
+      last=path;
+    }
+  }
+  return last;
+}
+
 SC_FUNC int plungequalifiedfile(char *name)
 {
   static char extensions[][6] = { "", ".inc", ".p", ".pawn", ".pwn" };
@@ -143,7 +159,7 @@ SC_FUNC int plungequalifiedfile(char *name)
   FILE *fp;
   char *path;
   char *real_path;
-  char *ext;
+  char *ext, *ptr;
   int ext_idx;
 
   fp=NULL;
@@ -161,18 +177,13 @@ SC_FUNC int plungequalifiedfile(char *name)
     found=TRUE;
     ext=strchr(path,'\0');      /* save position */
     strcpy(ext,extensions[ext_idx]);
+    /* Keep the original spelling for diagnostics and __file. */
     strcpy(real_path,path);
-    #if DIRSEP_CHAR!='\\'
-      if (pc_compat) {
-        char *ptr;
-        /* convert backslashes to native directory separators for maximum
-         * compatibility with the Windows compiler
-         */
-        for (ptr=real_path; *ptr!='\0'; ptr++)
-          if (*ptr=='\\')
-            *ptr=DIRSEP_CHAR;
+    for (ptr=real_path; *ptr!='\0'; ptr++) {
+      if (isdirsep(*ptr)) {
+        *ptr=DIRSEP_CHAR;
       }
-    #endif
+    }
     int sr = stat(real_path, &st);
     if (sr == 0 && !S_ISDIR(st.st_mode))   /* ignore directories with the same name */
       fp=(FILE*)pc_opensrc(real_path);
@@ -219,14 +230,6 @@ SC_FUNC int plungequalifiedfile(char *name)
 
 SC_FUNC int plungefile(char *name,int try_currentpath,int try_includepaths)
 {
-  char dirsep=
-    #if DIRSEP_CHAR!='\\'
-      /* use Windows directory separators in compatibility mode and
-       * native separators otherwise */
-      pc_compat ? '\\' : DIRSEP_CHAR;
-    #else
-      DIRSEP_CHAR;
-    #endif
   int result=FALSE;
 
   if (try_currentpath) {
@@ -237,7 +240,7 @@ SC_FUNC int plungefile(char *name,int try_currentpath,int try_includepaths)
        * there is a (relative) path for the current file
        */
       char *ptr;
-      if ((ptr=strrchr(inpfname,dirsep))!=NULL) {
+      if ((ptr=lastdirsep(inpfname))!=NULL) {
         int len=(int)(ptr-inpfname)+1;
         if (len+strlen(name)<_MAX_PATH) {
           char path[_MAX_PATH];
@@ -249,7 +252,7 @@ SC_FUNC int plungefile(char *name,int try_currentpath,int try_includepaths)
     } /* if */
   } /* if */
 
-  if (try_includepaths && name[0]!=dirsep) {
+  if (try_includepaths && !isdirsep(name[0])) {
     int i;
     char *ptr;
     for (i=0; !result && (ptr=get_path(i))!=NULL; i++) {
@@ -321,17 +324,9 @@ static void doinclude(int silent)
     /* create a symbol from the name of the include file; this allows the system
      * to test for multiple inclusions
      */
-    char dirsep=
-      #if DIRSEP_CHAR!='\\'
-        '\\';
-      #else
-        DIRSEP_CHAR;
-      #endif
     strcpy(symname,"_inc_");
-    if ((ptr=strrchr(name,dirsep))!=NULL)
-      strlcat(symname,ptr+1,arraysize(symname));
-    else
-      strlcat(symname,name,arraysize(symname));
+    ptr=lastdirsep(name);
+    strlcat(symname,ptr!=NULL ? ptr+1 : name,arraysize(symname));
     included=find_symbol(&glbtab,symname,fcurrent,-1,NULL)!=NULL;
   } /* if */
 
