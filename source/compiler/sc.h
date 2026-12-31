@@ -1099,6 +1099,7 @@ SC_VDECL int sc_need_async_rt;
 SC_VDECL int pc_vm_native;      /* -V+ enables VM-native C runtime; default FALSE (0-plugin omp/samp) */
 SC_VDECL int pc_size_report;    /* --size-report enables AMX size & optimization report */
 SC_VDECL int pc_size_report_top;/* max functions to list in --size-report (0 = all) */
+SC_VDECL int pc_opt_size;       /* -Os enables size optimization mode */
 
 typedef struct s_amx_opt_stats {
   unsigned long total_amx_bytes;

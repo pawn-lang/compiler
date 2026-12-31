@@ -117,6 +117,7 @@ SC_VDEFINE int sc_need_async_rt = FALSE;
 SC_VDEFINE int pc_vm_native = FALSE;
 SC_VDEFINE int pc_size_report = FALSE;
 SC_VDEFINE int pc_size_report_top = 15;
+SC_VDEFINE int pc_opt_size = FALSE;
 SC_VDEFINE AMX_OPT_STATS opt_stats = { 0 };
 SC_VDEFINE int sc_slice_rt_injected = FALSE;
 SC_VDEFINE int sc_last_expr_ident = 0;

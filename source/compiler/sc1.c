@@ -993,6 +993,7 @@ int pc_compile(int argc, char *argv[])
   memset(&opt_stats, 0, sizeof(opt_stats));
   pc_size_report=FALSE;
   pc_size_report_top=15;
+  pc_opt_size=FALSE;
   diag_init();
   cache_init();
   pch_init();
@@ -1077,7 +1078,7 @@ int pc_compile(int argc, char *argv[])
   } /* if */
   cache_flags_hash=cache_compute_flags_hash(VERSION_INT,(int)sizeof(cell),sc_debug,
                                             pc_optimize,sc_packstr,sc_needsemicolon,
-                                            sc_dataalign,(pc_compat | (pc_vm_native ? 2 : 0)),sc_ctrlchar_org,NULL);
+                                            sc_dataalign,(pc_compat | (pc_vm_native ? 2 : 0) | (pc_opt_size ? 4 : 0)),sc_ctrlchar_org,NULL);
   if (!pc_size_report && !sc_asmfile && !sc_listing && strempty(errfname) && get_sourcefile(1)==NULL &&
       cache_get_mode()>=CACHE_AUTO) {
     if (cache_try_restore(inpfname,binfname,cache_flags_hash)) {
@@ -1906,11 +1907,23 @@ static void parseoptions(int argc,char **argv,char *oname,char *ename,char *pnam
         if (oname)
           strlcpy(oname,option_value(ptr),_MAX_PATH); /* set name of (binary) output file */
         break;
-      case 'O':
-        pc_optimize=*option_value(ptr) - '0';
-        if (pc_optimize<sOPTIMIZE_NONE || pc_optimize>=sOPTIMIZE_NUMBER)
-          about();
+      case 'O': {
+        const char *ov=option_value(ptr);
+        if (*ov=='s' || *ov=='S') {
+          pc_opt_size=TRUE;
+          pc_optimize=sOPTIMIZE_DEFAULT;
+          sc_debug &= ~sSYMBOLIC;
+          #if AMX_COMPACTMARGIN > 2
+            sc_compress=TRUE;
+          #endif
+        } else {
+          pc_opt_size=FALSE;
+          pc_optimize=*ov - '0';
+          if (pc_optimize<sOPTIMIZE_NONE || pc_optimize>=sOPTIMIZE_NUMBER)
+            about();
+        }
         break;
+      }
       case 'p':
         if (pname)
           strlcpy(pname,option_value(ptr),_MAX_PATH); /* set name of implicit include file */
@@ -2281,6 +2294,7 @@ static void about(void)
     pc_printf("             0    no optimization\n");
     pc_printf("             1    JIT-compatible optimizations only\n");
     pc_printf("             2    full optimizations\n");
+    pc_printf("             s    optimize for smallest AMX size (compact encoding, no debug symbols)\n");
     pc_printf("         -p<name> set name of \"prefix\" file\n");
     pc_printf("         -R[+/-]  add detailed recursion report with call chains (default=%c)\n",pc_recursion ? '+' : '-');
 #if !defined SC_LIGHT
