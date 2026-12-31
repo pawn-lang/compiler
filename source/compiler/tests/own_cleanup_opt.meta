@@ -1,0 +1,7 @@
+{
+  'test_type': 'runtime',
+  'output': """OwnCleanupOpt OK
+own_cleanup_opt.amx returns 0""",
+  'should_fail': False,
+  'extra_args': ['-O1']
+}
