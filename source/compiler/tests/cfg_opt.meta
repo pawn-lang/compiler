@@ -1,0 +1,7 @@
+{
+  'test_type': 'runtime',
+  'output': """CFG Opt OK
+cfg_opt.amx returns 0""",
+  'should_fail': False,
+  'extra_args': ['-O1']
+}

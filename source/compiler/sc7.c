@@ -936,6 +936,25 @@ static SEQUENCE sequences[] = {
     "jsgeq %1!",
     seqsize(2,1) - seqsize(1,1)
   },
+  /* Simplify negated conditional branches when expression result is dead:
+   *    not / jzer %1 / ;$exp  ->  jnz %1 / ;$exp
+   *    not / jnz %1 / ;$exp   ->  jzer %1 / ;$exp
+   */
+  {
+    "not!jzer %1!;$exp!",
+    "jnz %1!;$exp!",
+    seqsize(2,1) - seqsize(1,1)
+  },
+  {
+    "not!jnz %1!;$exp!",
+    "jzer %1!;$exp!",
+    seqsize(2,1) - seqsize(1,1)
+  },
+  {
+    "zero.pri!jzer %1!;$exp!",
+    "jump %1!;$exp!",
+    seqsize(2,1) - seqsize(1,1)
+  },
   /* Test for zero (common case, especially for strings)
    * E.g. the test expression of: "for (i=0; str{i}!=0; ++i)"
    *

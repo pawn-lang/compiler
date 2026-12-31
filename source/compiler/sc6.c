@@ -1024,9 +1024,19 @@ SC_FUNC int assemble(FILE *fout,FILE *fin)
   if (sc_labnum>0) {
     /* only very short programs have zero labels; no first pass is needed
      * if there are no labels */
+    int *lbl_redir=NULL;
+    int prev_lbl=-1;
     lbltab=(cell *)malloc(sc_labnum*sizeof(cell));
     if (lbltab==NULL)
       error(103);               /* insufficient memory */
+    if (pc_optimize>sOPTIMIZE_NONE) {
+      lbl_redir=(int *)malloc(sc_labnum*sizeof(int));
+      if (lbl_redir!=NULL) {
+        int li;
+        for (li=0; li<sc_labnum; li++)
+          lbl_redir[li]=-1;
+      }
+    }
     codeindex=0;
     pc_resetasm(fin);
     while (pc_readasm(fin,line,sizeof line)!=NULL) {
@@ -1039,6 +1049,11 @@ SC_FUNC int assemble(FILE *fout,FILE *fin)
         int lindex=(int)hex2long(instr+2,NULL);
         assert(lindex>=0 && lindex<sc_labnum);
         lbltab[lindex]=codeindex;
+        if (lbl_redir!=NULL) {
+          if (prev_lbl>=0 && prev_lbl!=lindex)
+            lbl_redir[prev_lbl]=lindex;
+          prev_lbl=lindex;
+        }
       } else {
         /* get to the end of the instruction (make use of the '\n' that fgets()
          * added at the end of the line; this way we will *always* drop on a
@@ -1051,10 +1066,37 @@ SC_FUNC int assemble(FILE *fout,FILE *fin)
           *params='\0';
           error(104,instr);     /* invalid assembler instruction */
         } /* if */
-        if (opcodelist[i].segment==sIN_CSEG)
-          codeindex+=opcodelist[i].func(NULL,skipwhitespace(params),opcodelist[i].opcode);
+        if (opcodelist[i].segment==sIN_CSEG) {
+          char *p=skipwhitespace(params);
+          if (lbl_redir!=NULL && prev_lbl>=0) {
+            if (strcmp(opcodelist[i].name,"jump")==0 && tolower(p[0])=='l' && p[1]=='.') {
+              int target=(int)hex2long(p+2,NULL);
+              if (target>=0 && target<sc_labnum && target!=prev_lbl)
+                lbl_redir[prev_lbl]=target;
+            }
+            prev_lbl=-1;
+          }
+          codeindex+=opcodelist[i].func(NULL,p,opcodelist[i].opcode);
+        }
       } /* if */
     } /* while */
+    /* Resolve jump-to-jump chains (branch threading) */
+    if (lbl_redir!=NULL) {
+      int li;
+      for (li=0; li<sc_labnum; li++) {
+        if (lbl_redir[li]>=0) {
+          int cur=lbl_redir[li];
+          int steps=0;
+          while (cur>=0 && cur<sc_labnum && lbl_redir[cur]>=0 && steps<64) {
+            cur=lbl_redir[cur];
+            steps++;
+          }
+          if (cur>=0 && cur<sc_labnum && cur!=li)
+            lbltab[li]=lbltab[cur];
+        }
+      }
+      free(lbl_redir);
+    }
   } /* if */
 
   /* Second pass (actually 2 more passes, one for all code and one for all data) */

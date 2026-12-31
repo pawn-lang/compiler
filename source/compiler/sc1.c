@@ -7814,9 +7814,25 @@ static void compound(int stmt_sameline,int starttok)
       error(30,block_start);    /* compound block not closed at end of file */
       break;
     } else {
-      if (count_stmt>0 && (lastst==tRETURN || lastst==tBREAK || lastst==tCONTINUE || lastst==tENDLESS))
+      int is_unreach=(count_stmt>0 && (lastst==tRETURN || lastst==tBREAK || lastst==tCONTINUE || lastst==tENDLESS));
+      if (is_unreach)
         error(225);             /* unreachable code */
-      statement(&indent,TRUE);  /* do a statement */
+      if (is_unreach && pc_optimize>sOPTIMIZE_NONE && sc_status==statWRITE &&
+          (curfunc==NULL || (curfunc->flags & flagHASGOTO)==0)) {
+        cell saved_cidx=code_idx;
+        cell saved_glb=glb_declared;
+        int saved_lastst=lastst;
+        sc_status=statSKIP;
+        statement(&indent,TRUE);
+        sc_status=statWRITE;
+        if (code_idx>saved_cidx)
+          opt_stats.cfg_bytes_saved+=(unsigned long)(code_idx - saved_cidx);
+        code_idx=saved_cidx;
+        glb_declared=saved_glb;
+        lastst=saved_lastst;
+      } else {
+        statement(&indent,TRUE);  /* do a statement */
+      }
       count_stmt++;
     } /* if */
   } /* while */
@@ -7825,7 +7841,7 @@ static void compound(int stmt_sameline,int starttok)
     if (nestlevel >= 1 || (curfunc->flags & flagNAKED)==0)
       destructsymbols(&loctab,nestlevel);
   }
-  if (lastst!=tRETURN && lastst!=tGOTO)
+  if (lastst!=tRETURN && lastst!=tGOTO && lastst!=tBREAK && lastst!=tCONTINUE)
     if (nestlevel >= 1 || (curfunc->flags & flagNAKED)==0)
       modstk((int)(declared-save_decl)*sizeof(cell)); /* delete local variable space */
   testsymbols(&loctab,nestlevel,FALSE,TRUE);        /* look for unused block locals */
@@ -8075,7 +8091,7 @@ static int doif(void)
     if (stmtindent<ifindent && sc_tabsize>0)
       error(217);               /* loose indentation */
     flab2=getlabel();
-    if ((lastst!=tRETURN) && (lastst!=tGOTO))
+    if ((lastst!=tRETURN) && (lastst!=tGOTO) && (lastst!=tBREAK) && (lastst!=tCONTINUE))
       jumplabel(flab2);         /* "true" branch jumps around "else" clause, unless the "true" branch statement already jumped */
     own_merge(own_cp);
     own_cp_after_then=own_checkpoint();
@@ -8106,7 +8122,33 @@ static int dowhile(void)
    * tiniest loop, set it below the top of the loop
    */
   setline(TRUE);
-  endlessloop=test(wq[wqEXIT],TEST_DO,FALSE);/* branch to wq[wqEXIT] if false */
+  {
+    int can_prune=(pc_optimize>sOPTIMIZE_NONE && sc_status==statWRITE &&
+                   (curfunc==NULL || (curfunc->flags & flagHASGOTO)==0));
+    int ctest=test_ex(wq[wqEXIT],TEST_DO,FALSE,can_prune);
+    if (can_prune && ctest==-1) {
+      cell saved_cidx=code_idx;
+      cell saved_glb=glb_declared;
+      void *own_cp=own_checkpoint();
+      opt_stats.cfold_hits++;
+      own_enter_loop();
+      sc_status=statSKIP;
+      statement(NULL,FALSE);
+      sc_status=statWRITE;
+      if (code_idx>saved_cidx)
+        opt_stats.cfg_bytes_saved+=(unsigned long)(code_idx - saved_cidx);
+      code_idx=saved_cidx;
+      glb_declared=saved_glb;
+      own_leave_loop(own_cp);
+      endlessloop=0;
+      setlabel(wq[wqEXIT]);
+      delwhile();
+      retcode=tWHILE;
+      endlessloop=save_endlessloop;
+      return retcode;
+    }
+    endlessloop=(ctest==tENDLESS);
+  }
   {
     void *own_cp=own_checkpoint();
     own_enter_loop();
