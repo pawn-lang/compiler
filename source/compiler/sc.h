@@ -194,6 +194,8 @@ typedef struct s_symbol {
   char own_ret;                 /* owOWNED for functions returning an owned resource */
   int  own_decl_line;           /* line of ownership declaration (diagnostics) */
   int  own_decl_file;           /* file index of ownership declaration */
+  char has_constval;            /* TRUE if const scalar has compile-time constant initializer */
+  cell constval_init;           /* compile-time constant value when has_constval is TRUE */
 } symbol;
 
 /* Ownership qualifiers (opt-in, modern PAWNO) */
@@ -345,6 +347,7 @@ typedef struct s_class_info {
 
 #define flagDEPRECATED 0x01  /* symbol is deprecated (avoid use) */
 #define flagASYNC     0x02  /* function is async (returns Task<T>) */
+#define flagHASGOTO   0x04  /* function contains a goto statement */
 #define flagNAKED     0x10  /* function is naked */
 #define flagPREDEF    0x20  /* symbol is pre-defined; successor of uPREDEF */
 #define flagSLICE     0x40  /* symbol is a Go-style slice */
@@ -1116,6 +1119,7 @@ typedef struct s_amx_opt_stats {
 SC_VDECL AMX_OPT_STATS opt_stats;
 SC_VDECL int sc_slice_rt_injected;
 SC_VDECL int sc_last_expr_ident;
+SC_VDECL cell sc_last_expr_constval;
 SC_VDECL int sc_last_expr_is_string;
 SC_VDECL int sc_last_expr_strict_type;
 SC_VDECL int sc_last_expr_is_json_elem;

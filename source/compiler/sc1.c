@@ -612,6 +612,7 @@ static void parse_inline_func(void);
 static void statement(int *lastindent,int allow_decl);
 static void compound(int stmt_sameline,int starttok);
 static int test(int label,int parens,int invert);
+static int test_ex(int label,int parens,int invert,int skip_const_jump);
 static int doexpr(int comma,int chkeffect,int allowarray,int mark_endexpr,
                   int *tag,symbol **symptr,int chkfuncresult);
 static void doassert(void);
@@ -4079,6 +4080,13 @@ static int declloc(int fstatic)
           } /* if */
           sym->usage |= uDEFINE;
           explicit_init=TRUE;
+          if (fconst && !is_slice && !is_string &&
+              stype!=stJSON && stype!=stCLASS && stype!=stTASK &&
+              sc_last_expr_ident==iCONSTEXPR &&
+              (tag==0 || tag==pc_addtag("bool"))) {
+            sym->has_constval=TRUE;
+            sym->constval_init=sc_last_expr_constval;
+          }
           if (own_mode != owNONE || sc_last_expr_own_expr != oexNONE ||
               (sc_last_expr_own_sym != NULL && sc_last_expr_own_sym->own_mode != owNONE)) {
             own_check_store(sym, sc_last_expr_own_expr, sc_last_expr_own_sym);
@@ -7906,6 +7914,11 @@ SC_FUNC int constexpr(cell *val,int *tag,symbol **symptr)
  */
 static int test(int label,int parens,int invert)
 {
+  return test_ex(label,parens,invert,FALSE);
+}
+
+static int test_ex(int label,int parens,int invert,int skip_const_jump)
+{
   int index,tok;
   cell cidx;
   int ident,tag;
@@ -7957,7 +7970,9 @@ static int test(int label,int parens,int invert)
       testtype=tENDLESS;
     } else {
       error(205);               /* redundant code: never executed */
-      jumplabel(label);
+      if (!skip_const_jump)
+        jumplabel(label);
+      testtype=-1;
     } /* if */
     if (localstaging) {
       stgout(0);                /* write "jumplabel" code */
@@ -7987,12 +8002,66 @@ static int doif(void)
   int flab1,flab2;
   int ifindent;
   int lastst_true;
+  int ctest;
+  int can_prune=(pc_optimize>sOPTIMIZE_NONE && sc_status==statWRITE &&
+                 (curfunc==NULL || (curfunc->flags & flagHASGOTO)==0));
 
   void *own_cp;
 
   ifindent=stmtindent;          /* save the indent of the "if" instruction */
   flab1=getlabel();             /* get label number for false branch */
-  test(flab1,TEST_THEN,FALSE);  /* get expression, branch to flab1 if false */
+  ctest=test_ex(flab1,TEST_THEN,FALSE,can_prune);  /* get expression, branch to flab1 if false */
+  if (can_prune && ctest==-1) {
+    /* Constant FALSE condition: skip emitting the dead 'then' branch */
+    cell saved_cidx=code_idx;
+    cell saved_glb=glb_declared;
+    opt_stats.cfold_hits++;
+    own_cp=own_checkpoint();
+    sc_status=statSKIP;
+    statement(NULL,FALSE);
+    sc_status=statWRITE;
+    code_idx=saved_cidx;
+    glb_declared=saved_glb;
+    if (!matchtoken(tELSE)) {
+      own_merge(own_cp);
+    } else {
+      void *own_cp_after_then;
+      if (stmtindent<ifindent && sc_tabsize>0)
+        error(217);
+      own_merge(own_cp);
+      own_cp_after_then=own_checkpoint();
+      statement(NULL,FALSE);
+      own_merge(own_cp_after_then);
+    }
+    return tIF;
+  }
+  if (can_prune && ctest==tENDLESS) {
+    /* Constant TRUE condition: emit 'then' directly, skip emitting dead 'else' */
+    opt_stats.cfold_hits++;
+    own_cp=own_checkpoint();
+    statement(NULL,FALSE);
+    if (!matchtoken(tELSE)) {
+      own_merge(own_cp);
+    } else {
+      cell saved_cidx=code_idx;
+      cell saved_glb=glb_declared;
+      void *own_cp_after_then;
+      lastst_true=lastst;
+      if (stmtindent<ifindent && sc_tabsize>0)
+        error(217);
+      own_merge(own_cp);
+      own_cp_after_then=own_checkpoint();
+      sc_status=statSKIP;
+      statement(NULL,FALSE);
+      sc_status=statWRITE;
+      code_idx=saved_cidx;
+      glb_declared=saved_glb;
+      own_merge(own_cp_after_then);
+      if (lastst==lastst_true)
+        return lastst;
+    }
+    return tIF;
+  }
   own_cp=own_checkpoint();
   statement(NULL,FALSE);        /* if true, do a statement */
   if (!matchtoken(tELSE)) {     /* if...else ? */
@@ -8590,6 +8659,9 @@ static void dogoto(void)
   char *st;
   cell val;
   symbol *sym;
+
+  if (curfunc!=NULL)
+    curfunc->flags |= flagHASGOTO;
 
   /* if we were inside an endless loop, assume that we jump out of it */
   endlessloop=0;
