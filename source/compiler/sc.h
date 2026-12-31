@@ -110,6 +110,7 @@ typedef struct s_arginfo {  /* function argument info */
   char is_string;       /* TRUE if this argument is a dynamic string */
   char strict_type;     /* stNONE, stANY, stINT, stFLOAT, stBOOL, stSTRING, stJSON, stCLASS */
   int  class_id;        /* class ID when strict_type == stCLASS */
+  int  exact_class_id;  /* proven concrete class ID (0 = unknown) */
   char own_mode;        /* owNONE, owOWNED, owBORROWED */
   char own_mut;         /* TRUE for borrowed mutable (&mut) */
   char own_const;       /* TRUE for borrowed, const */
@@ -196,6 +197,7 @@ typedef struct s_symbol {
   int  own_decl_file;           /* file index of ownership declaration */
   char has_constval;            /* TRUE if const scalar has compile-time constant initializer */
   cell constval_init;           /* compile-time constant value when has_constval is TRUE */
+  int  exact_class_id;          /* proven concrete class ID for devirtualization (0 = unknown) */
 } symbol;
 
 /* Ownership qualifiers (opt-in, modern PAWNO) */
@@ -381,6 +383,7 @@ typedef struct s_value {
   char is_json_elem;    /* TRUE if expression is a JSON element access (auto-unboxable) */
   char is_file_read;    /* TRUE if expression is readFile(...) (auto-parseable to json) */
   int  class_id;        /* class ID when strict_type == stCLASS */
+  int  exact_class_id;  /* proven concrete class ID (0 = unknown) */
   char is_task;         /* TRUE if expression is an async Task<T> result */
   char task_inner_stype;/* unwrapped strict_type when awaited */
   int  task_inner_class_id; /* unwrapped class_id when awaited */
@@ -1126,6 +1129,8 @@ SC_VDECL int sc_last_expr_strict_type;
 SC_VDECL int sc_last_expr_is_json_elem;
 SC_VDECL int sc_last_expr_is_file_read;
 SC_VDECL int sc_last_expr_class_id;
+SC_VDECL int sc_last_expr_exact_class_id;
+SC_VDECL int sc_loop_depth;
 SC_VDECL int sc_last_expr_own_expr;
 SC_VDECL symbol *sc_last_expr_own_sym;
 SC_VDECL int sc_pending_own_mode;

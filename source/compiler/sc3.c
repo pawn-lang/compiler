@@ -988,6 +988,7 @@ SC_FUNC int expression(cell *val,int *tag,symbol **symptr,int chkfuncresult)
   sc_last_expr_is_json_elem=lval.is_json_elem;
   sc_last_expr_is_file_read=lval.is_file_read;
   sc_last_expr_class_id=lval.class_id;
+  sc_last_expr_exact_class_id=lval.exact_class_id;
   sc_last_expr_own_expr=lval.own_expr;
   sc_last_expr_own_sym=lval.own_sym;
   return lval.ident;
@@ -1160,6 +1161,8 @@ static int hier14(value *lval1)
 
   /* if we get here, it was an assignment; first check a few special cases
    * and then the general */
+  if (lval1->sym!=NULL)
+    lval1->sym->exact_class_id=0;
   if (lval1->ident==iARRAYCHAR) {
     /* special case, assignment to packed character in a cell is permitted */
     lvalue=TRUE;
@@ -2135,8 +2138,26 @@ restart:
           call_slice_rt("__oop_push_this",1);
           sc_method_has_this=TRUE;
           if (m->is_virtual) {
-            sc_vdisp_cls=cls;
-            sc_vdisp_method=m->name;
+            int devirt=FALSE;
+            if (pc_optimize>sOPTIMIZE_NONE && lval1->exact_class_id>0) {
+              class_info_t *ecls=oop_find_class_by_id(lval1->exact_class_id);
+              if (ecls!=NULL && !ecls->is_interface) {
+                class_method_t *em=oop_find_method(ecls,mname);
+                if (em!=NULL) {
+                  symbol *esym=findglb(em->mangled,sGLOBAL);
+                  if (esym!=NULL) {
+                    msym=esym;
+                    devirt=TRUE;
+                    if (sc_status==statWRITE)
+                      opt_stats.devirt_hits++;
+                  }
+                }
+              }
+            }
+            if (!devirt) {
+              sc_vdisp_cls=cls;
+              sc_vdisp_method=m->name;
+            }
           }
           callfunction(msym,lval1,TRUE);
           lvalue=FALSE;
@@ -2585,6 +2606,11 @@ static int primary(value *lval)
         lval->is_string=(char)((sym->flags & flagSTRING)!=0);
         lval->strict_type=sym->strict_type;
         lval->class_id=sym->class_id;
+        if (sym->exact_class_id>0 && sym->vclass==sLOCAL &&
+            ((sym->own_mode==owOWNED || (sym->usage & uCONST)!=0) ||
+             (sc_loop_depth==0 && (curfunc==NULL || (curfunc->flags & flagHASGOTO)==0)))) {
+          lval->exact_class_id=sym->exact_class_id;
+        }
         if (sym->own_mode!=owNONE) {
           lval->own_expr=oexVAR;
           lval->own_sym=sym;
@@ -3452,6 +3478,7 @@ static int primary(value *lval)
     lval->ident=iEXPRESSION;
     lval->strict_type=stCLASS;
     lval->class_id=cls->id;
+    lval->exact_class_id=cls->id;
     lval->own_expr=oexFRESH;
     return FALSE;
   } /* if (tok==tNEW) */
@@ -3630,6 +3657,7 @@ static void clear_value(value *lval)
   lval->is_json_elem=FALSE;
   lval->is_file_read=FALSE;
   lval->class_id=0;
+  lval->exact_class_id=0;
   lval->is_task=FALSE;
   lval->task_inner_stype=stNONE;
   lval->task_inner_class_id=0;

@@ -994,6 +994,7 @@ int pc_compile(int argc, char *argv[])
   pc_size_report=FALSE;
   pc_size_report_top=15;
   pc_opt_size=FALSE;
+  sc_loop_depth=0;
   diag_init();
   cache_init();
   pch_init();
@@ -4100,6 +4101,9 @@ static int declloc(int fstatic)
               (tag==0 || tag==pc_addtag("bool"))) {
             sym->has_constval=TRUE;
             sym->constval_init=sc_last_expr_constval;
+          }
+          if (!fstatic && stype==stCLASS && sc_last_expr_exact_class_id>0) {
+            sym->exact_class_id=sc_last_expr_exact_class_id;
           }
           if (own_mode != owNONE || sc_last_expr_own_expr != oexNONE ||
               (sc_last_expr_own_sym != NULL && sc_last_expr_own_sym->own_mode != owNONE)) {
@@ -8166,7 +8170,9 @@ static int dowhile(void)
   {
     void *own_cp=own_checkpoint();
     own_enter_loop();
+    sc_loop_depth++;
     statement(NULL,FALSE);        /* if so, do a statement */
+    sc_loop_depth--;
     own_leave_loop(own_cp);
   }
   jumplabel(wq[wqLOOP]);        /* and loop to "while" start */
@@ -8194,7 +8200,9 @@ static int dodo(void)
   {
     void *own_cp=own_checkpoint();
     own_enter_loop();
+    sc_loop_depth++;
     statement(NULL,FALSE);
+    sc_loop_depth--;
     own_leave_loop(own_cp);
   }
   needtoken(tWHILE);
@@ -8279,7 +8287,9 @@ static int dofor(void)
   {
     void *own_cp=own_checkpoint();
     own_enter_loop();
+    sc_loop_depth++;
     statement(NULL,FALSE);
+    sc_loop_depth--;
     own_leave_loop(own_cp);
   }
   jumplabel(wq[wqLOOP]);
