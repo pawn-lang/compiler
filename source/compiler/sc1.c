@@ -602,7 +602,7 @@ static int declargs(symbol *sym,int chkshadow);
 static void doarg(char *name,int ident,int offset,int tags[],int numtags,
                   int fpublic,int fconst,int written,int chkshadow,arginfo *arg);
 static void make_report(symbol *root,FILE *log,char *sourcefile);
-static void reduce_referrers(symbol *root);
+static void reduce_referrers(symbol *root,int record_stats);
 static long max_stacksize(symbol *root,int *recursion);
 static int testsymbols(symbol *root,int level,int testlabs,int testconst);
 static void destructsymbols(symbol *root,int level);
@@ -1118,7 +1118,7 @@ int pc_compile(int argc, char *argv[])
     if (cache_get_mode()==CACHE_MEM && !sc_listing)
       cache_stream_reset_for_record(&sc_pass_stream);
     /* reset "defined" flag of all functions and global variables */
-    reduce_referrers(&glbtab);
+    reduce_referrers(&glbtab,FALSE);
     delete_symbols(&glbtab,0,TRUE,FALSE);
     delete_heaplisttable();
     #if !defined NO_DEFINE
@@ -1245,7 +1245,7 @@ int pc_compile(int argc, char *argv[])
    */
 
   /* reset "defined" flag of all functions and global variables */
-  reduce_referrers(&glbtab);
+  reduce_referrers(&glbtab,TRUE);
   delete_symbols(&glbtab,0,TRUE,FALSE);
   #if !defined NO_DEFINE
     delete_substtable();
@@ -1416,7 +1416,9 @@ cleanup:
         if (flist!=NULL) {
           for (fsym=glbtab.next; fsym!=NULL; fsym=fsym->next) {
             if (fsym->ident==iFUNCTN && (fsym->usage & uDEFINE)!=0 &&
-                (fsym->usage & uNATIVE)==0 && fsym->codeaddr > fsym->addr) {
+                (fsym->usage & uNATIVE)==0 &&
+                (fsym->usage & (uREAD | uPUBLIC))!=0 &&
+                fsym->codeaddr > fsym->addr) {
               if (fcount>=fcap) {
                 int ncap=fcap*2;
                 func_size_entry *nlist=(func_size_entry *)realloc(flist, (size_t)ncap * sizeof(func_size_entry));
@@ -5804,6 +5806,7 @@ static int newfunc(char *firstname,int firsttag,int fpublic,int fstatic,int stoc
     sc_status=statWRITE;
     code_idx=cidx;
     glb_declared=glbdecl;
+    sym->codeaddr=sym->addr;
   } /* if */
   return TRUE;
 }
@@ -6741,7 +6744,7 @@ static void make_report(symbol *root,FILE *log,char *sourcefile)
  * "citron", but neither function "banana" nor "citron" are used by anyone
  * else, then, by inference, function "apple" is not used either.
  */
-static void reduce_referrers(symbol *root)
+static void reduce_referrers(symbol *root,int record_stats)
 {
   int i,restart;
   symbol *sym,*ref;
@@ -6780,6 +6783,116 @@ static void reduce_referrers(symbol *root)
     } /* for */
     /* after removing a symbol, check whether more can be removed */
   } while (restart>0);
+
+  /* Second phase: conservative root-based call-graph reachability to eliminate
+   * unreachable self-recursive and mutually recursive function cycles.
+   */
+  {
+    int fcount=0, fcap=64, idx, changed;
+    symbol **funcs=(symbol **)malloc((size_t)fcap * sizeof(symbol *));
+    unsigned char *live=NULL;
+    if (funcs!=NULL) {
+      for (sym=root->next; sym!=NULL; sym=sym->next) {
+        if (sym->parent==NULL && sym->ident==iFUNCTN) {
+          if (fcount>=fcap) {
+            int ncap=fcap*2;
+            symbol **nf=(symbol **)realloc(funcs, (size_t)ncap * sizeof(symbol *));
+            if (nf==NULL) { free(funcs); funcs=NULL; break; }
+            funcs=nf;
+            fcap=ncap;
+          }
+          funcs[fcount++]=sym;
+        }
+      }
+    }
+    if (funcs!=NULL && fcount>0) {
+      live=(unsigned char *)calloc((size_t)fcount, 1);
+      if (live!=NULL) {
+        /* Seed conservative roots: public, native, entry points, global refs,
+         * and any uREAD function with no recorded function referrers.
+         */
+        for (idx=0; idx<fcount; idx++) {
+          sym=funcs[idx];
+          if ((sym->usage & (uPUBLIC | uNATIVE | uGLOBALREF))!=0 ||
+              strcmp(sym->name, uMAINFUNC)==0 ||
+              strcmp(sym->name, uENTRYFUNC)==0 ||
+              ((sym->usage & uREAD)!=0 && !has_referrers(sym))) {
+            live[idx]=1;
+          }
+        }
+        /* Propagate liveness from roots along caller -> callee edges */
+        do {
+          changed=0;
+          for (idx=0; idx<fcount; idx++) {
+            if (live[idx])
+              continue;
+            sym=funcs[idx];
+            if ((sym->usage & uREAD)==0)
+              continue;
+            for (i=0; i<sym->numrefers; i++) {
+              symbol *caller=sym->refer[i];
+              int ci, found=0;
+              if (caller==NULL)
+                continue;
+              for (ci=0; ci<fcount; ci++) {
+                if (funcs[ci]==caller) {
+                  found=1;
+                  if (live[ci]) {
+                    live[idx]=1;
+                    changed=1;
+                  }
+                  break;
+                }
+              }
+              /* Conservatively preserve if referrer is unknown/external */
+              if (!found) {
+                live[idx]=1;
+                changed=1;
+              }
+              if (live[idx])
+                break;
+            }
+          }
+        } while (changed);
+
+        /* Prune unreachable cycle functions */
+        changed=0;
+        for (idx=0; idx<fcount; idx++) {
+          sym=funcs[idx];
+          if (!live[idx] && (sym->usage & uREAD)!=0 &&
+              (sym->usage & (uPUBLIC | uNATIVE | uGLOBALREF))==0 &&
+              strcmp(sym->name, uMAINFUNC)!=0 && strcmp(sym->name, uENTRYFUNC)!=0) {
+            sym->usage &= ~(uREAD | uWRITTEN);
+            if (record_stats)
+              opt_stats.dce_cycles_removed++;
+            changed=1;
+            for (ref=root->next; ref!=NULL; ref=ref->next) {
+              if (ref->parent!=NULL || ref->refer==NULL)
+                continue;
+              for (i=0; i<ref->numrefers; i++) {
+                if (ref->refer[i]==sym)
+                  ref->refer[i]=NULL;
+              }
+            }
+          }
+        }
+        /* Clear global variables/arrays referenced only by dead cycle functions */
+        if (changed) {
+          for (sym=root->next; sym!=NULL; sym=sym->next) {
+            if ((sym->ident==iVARIABLE || sym->ident==iARRAY) &&
+                (sym->usage & uPUBLIC)==0 &&
+                (sym->usage & uGLOBALREF)==0 &&
+                sym->parent==NULL &&
+                !has_referrers(sym)) {
+              sym->usage &= ~(uREAD | uWRITTEN);
+            }
+          }
+        }
+        free(live);
+      }
+      free(funcs);
+    }
+  }
 }
 
 #if !defined SC_LIGHT
