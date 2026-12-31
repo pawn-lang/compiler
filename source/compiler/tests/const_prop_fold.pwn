@@ -27,8 +27,10 @@ stock TestIdentities(x) {
 	assert((x / -1) == -x);
 	assert((x * 8) == (x << 3));
 	assert((x << 2) == (x * 4));
-	assert((0x80000000 >>> 1) == 0x40000000);
-	assert(((-16) >> 2) == -4);
+	new u = 0x80000000;
+	new neg16 = -16;
+	assert((u >>> 1) == 0x40000000);
+	assert((neg16 >> 2) == -4);
 
 	// Side effects must still run when multiplying/anding by 0
 	new z1 = SideEffect(123) * 0;
