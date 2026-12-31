@@ -1,0 +1,4 @@
+{
+  'test_type': 'output_check',
+  'extra_args': [r'-igh_506\include']
+}
