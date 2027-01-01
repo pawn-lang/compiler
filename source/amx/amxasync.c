@@ -35,8 +35,49 @@ typedef struct s_async_io_job {
   char *result_buf;
   size_t result_len;
   int write_ok;
-  volatile int done;
+#if defined(_WIN32) || defined(__WIN32__)
+  volatile LONG done;
+  HANDLE thread;
+#else
+  int done;
+  pthread_t thread;
+  int has_thread;
+#endif
 } AsyncIOJob;
+
+static void io_mark_done(AsyncIOJob *job)
+{
+#if defined(_WIN32) || defined(__WIN32__)
+  InterlockedExchange(&job->done, 1);
+#else
+  __atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
+#endif
+}
+
+static int io_is_done(const AsyncIOJob *job)
+{
+#if defined(_WIN32) || defined(__WIN32__)
+  return InterlockedCompareExchange((volatile LONG *)&job->done, 0, 0) != 0;
+#else
+  return __atomic_load_n(&job->done, __ATOMIC_ACQUIRE) != 0;
+#endif
+}
+
+static void io_join_thread(AsyncIOJob *job)
+{
+#if defined(_WIN32) || defined(__WIN32__)
+  if (job->thread != NULL) {
+    WaitForSingleObject(job->thread, INFINITE);
+    CloseHandle(job->thread);
+    job->thread = NULL;
+  }
+#else
+  if (job->has_thread) {
+    pthread_join(job->thread, NULL);
+    job->has_thread = 0;
+  }
+#endif
+}
 
 static AsyncIOJob g_io_jobs[AMX_MAX_IO_JOBS];
 
@@ -50,6 +91,7 @@ typedef struct s_vm_task {
   uint64_t wake_ms;
   int waiters[AMX_MAX_WAITERS];
   int waiter_count;
+  uint64_t done_seq;
 } VMTask;
 
 typedef struct s_vm_coro {
@@ -69,6 +111,7 @@ typedef struct s_vm_coro {
 
 static VMTask g_tasks[AMX_MAX_TASKS];
 static int g_next_task_id = 1;
+static uint64_t g_done_seq = 0;
 
 static VMCoro g_coros[AMX_MAX_COROS];
 
@@ -120,14 +163,33 @@ static VMTask *find_task(int tid)
 static VMTask *alloc_task(void)
 {
   int i;
+  int oldest_idx = -1;
+  uint64_t oldest_seq = UINT64_MAX;
   for (i = 0; i < AMX_MAX_TASKS; i++) {
     if (!g_tasks[i].used) {
       memset(&g_tasks[i], 0, sizeof(VMTask));
       g_tasks[i].used = 1;
       g_tasks[i].id = g_next_task_id++;
+      if (g_next_task_id <= 0)
+        g_next_task_id = 1;
       g_tasks[i].state = AMX_TASK_PENDING;
       return &g_tasks[i];
     }
+    if (g_tasks[i].state != AMX_TASK_PENDING && g_tasks[i].waiter_count == 0 &&
+        g_tasks[i].done_seq < oldest_seq) {
+      oldest_seq = g_tasks[i].done_seq;
+      oldest_idx = i;
+    }
+  }
+  /* Recycle the oldest completed task slot when the table is full */
+  if (oldest_idx >= 0) {
+    memset(&g_tasks[oldest_idx], 0, sizeof(VMTask));
+    g_tasks[oldest_idx].used = 1;
+    g_tasks[oldest_idx].id = g_next_task_id++;
+    if (g_next_task_id <= 0)
+      g_next_task_id = 1;
+    g_tasks[oldest_idx].state = AMX_TASK_PENDING;
+    return &g_tasks[oldest_idx];
   }
   return NULL;
 }
@@ -234,6 +296,7 @@ static int resolve_task(int tid, cell val)
   t->state = AMX_TASK_RESOLVED;
   t->result = val;
   t->is_delay = 0;
+  t->done_seq = ++g_done_seq;
   for (i = 0; i < t->waiter_count; i++) {
     int cidx = t->waiters[i];
     if (cidx >= 0 && cidx < AMX_MAX_COROS && g_coros[cidx].active) {
@@ -254,6 +317,7 @@ static int reject_task(int tid, cell err_str)
   t->state = AMX_TASK_REJECTED;
   t->err_str = err_str;
   t->is_delay = 0;
+  t->done_seq = ++g_done_seq;
   for (i = 0; i < t->waiter_count; i++) {
     int cidx = t->waiters[i];
     if (cidx >= 0 && cidx < AMX_MAX_COROS && g_coros[cidx].active) {
@@ -315,8 +379,10 @@ static cell AMX_NATIVE_CALL n_vm_async_spawn(AMX *amx, const cell *params)
   caller_stack_bytes = (size_t)(amx->stp - saved_stk);
   if (caller_stack_bytes > 0) {
     caller_stack = (unsigned char *)malloc(caller_stack_bytes);
-    if (caller_stack == NULL)
+    if (caller_stack == NULL) {
+      task->used = 0;
       return 0;
+    }
     memcpy(caller_stack, data + saved_stk, caller_stack_bytes);
   }
 
@@ -382,6 +448,7 @@ static cell AMX_NATIVE_CALL n_vm_task_resolved(AMX *amx, const cell *params)
     return 0;
   t->state = AMX_TASK_RESOLVED;
   t->result = (params[0] >= (cell)sizeof(cell)) ? params[1] : 0;
+  t->done_seq = ++g_done_seq;
   return (cell)t->id;
 }
 
@@ -490,21 +557,45 @@ static char *async_read_cstr(AMX *amx, cell amx_addr, size_t *out_len)
 
 static void run_io_job_body(AsyncIOJob *job)
 {
+  if (job->path == NULL || job->path[0] == '\0') {
+    job->write_ok = 0;
+    io_mark_done(job);
+    return;
+  }
   if (!job->is_write) {
     FILE *fp = fopen(job->path, "rb");
     if (fp != NULL) {
-      long fsz;
-      fseek(fp, 0, SEEK_END);
-      fsz = ftell(fp);
-      fseek(fp, 0, SEEK_SET);
-      if (fsz > 0) {
-        if (fsz > 65000) fsz = 65000;
-        job->result_buf = (char *)malloc((size_t)fsz + 1);
-        if (job->result_buf != NULL) {
-          size_t nr = fread(job->result_buf, 1, (size_t)fsz, fp);
-          job->result_buf[nr] = '\0';
-          job->result_len = nr;
+      size_t max_bytes = amx_RtMaxStringLen();
+      size_t cap = 4096;
+      size_t total = 0;
+      char *buf = (char *)malloc(cap + 1);
+      if (buf != NULL) {
+        for (;;) {
+          size_t space, nr;
+          if (total >= max_bytes)
+            break;
+          if (total + 4096 > cap) {
+            size_t ncap = cap * 2;
+            if (ncap > max_bytes) ncap = max_bytes;
+            if (ncap > cap) {
+              char *nb = (char *)realloc(buf, ncap + 1);
+              if (nb == NULL)
+                break;
+              buf = nb;
+              cap = ncap;
+            }
+          }
+          space = cap - total;
+          if (space == 0)
+            break;
+          nr = fread(buf + total, 1, space, fp);
+          if (nr == 0)
+            break;
+          total += nr;
         }
+        buf[total] = '\0';
+        job->result_buf = buf;
+        job->result_len = total;
       }
       fclose(fp);
     }
@@ -519,7 +610,7 @@ static void run_io_job_body(AsyncIOJob *job)
       job->write_ok = 0;
     }
   }
-  job->done = 1;
+  io_mark_done(job);
 }
 
 #if defined(_WIN32) || defined(__WIN32__)
@@ -553,14 +644,16 @@ static void start_io_thread(AsyncIOJob *job)
 {
 #if defined(_WIN32) || defined(__WIN32__)
   HANDLE h = CreateThread(NULL, 0, io_worker_thread, job, 0, NULL);
-  if (h != NULL) CloseHandle(h);
+  if (h != NULL) job->thread = h;
   else run_io_job_body(job);
 #else
   pthread_t tid;
-  if (pthread_create(&tid, NULL, io_worker_thread, job) == 0)
-    pthread_detach(tid);
-  else
+  if (pthread_create(&tid, NULL, io_worker_thread, job) == 0) {
+    job->thread = tid;
+    job->has_thread = 1;
+  } else {
     run_io_job_body(job);
+  }
 #endif
 }
 
@@ -570,8 +663,12 @@ static cell AMX_NATIVE_CALL n_vm_file_read_async(AMX *amx, const cell *params)
   AsyncIOJob *job;
   if (params[0] < (cell)sizeof(cell)) return 0;
   t = alloc_task();
+  if (t == NULL) return 0;
   job = alloc_io_job();
-  if (t == NULL || job == NULL) return 0;
+  if (job == NULL) {
+    t->used = 0;
+    return 0;
+  }
   job->is_write = 0;
   job->task_id = t->id;
   job->path = async_read_cstr(amx, params[1], NULL);
@@ -586,8 +683,12 @@ static cell AMX_NATIVE_CALL n_vm_file_write_async(AMX *amx, const cell *params)
   AsyncIOJob *job;
   if (params[0] < 2 * (cell)sizeof(cell)) return 0;
   t = alloc_task();
+  if (t == NULL) return 0;
   job = alloc_io_job();
-  if (t == NULL || job == NULL) return 0;
+  if (job == NULL) {
+    t->used = 0;
+    return 0;
+  }
   job->is_write = 1;
   job->task_id = t->id;
   job->content = async_read_cstr(amx, params[1], &job->content_len);
@@ -610,8 +711,9 @@ static void tick_async_io(void)
 {
   int i;
   for (i = 0; i < AMX_MAX_IO_JOBS; i++) {
-    if (g_io_jobs[i].used && g_io_jobs[i].done) {
+    if (g_io_jobs[i].used && io_is_done(&g_io_jobs[i])) {
       AsyncIOJob *job = &g_io_jobs[i];
+      io_join_thread(job);
       if (!job->is_write) {
         cell s = amx_RtCreateString(job->result_buf, job->result_len);
         resolve_task(job->task_id, s);
@@ -644,13 +746,9 @@ static const AMX_NATIVE_INFO async_natives[] = {
 
 int AMXEXPORT amx_AsyncInit(AMX *amx)
 {
-  memset(g_tasks, 0, sizeof(g_tasks));
-  memset(g_coros, 0, sizeof(g_coros));
+  amx_AsyncCleanup(amx);
   g_next_task_id = 1;
-  g_ready_head = 0;
-  g_ready_tail = 0;
-  g_ready_count = 0;
-  g_waiting_task_id = 0;
+  g_done_seq = 0;
   return amx_Register(amx, async_natives, -1);
 }
 
@@ -658,6 +756,15 @@ int AMXEXPORT amx_AsyncCleanup(AMX *amx)
 {
   int i;
   (void)amx;
+  for (i = 0; i < AMX_MAX_IO_JOBS; i++) {
+    if (g_io_jobs[i].used) {
+      io_join_thread(&g_io_jobs[i]);
+      free(g_io_jobs[i].path);
+      free(g_io_jobs[i].content);
+      free(g_io_jobs[i].result_buf);
+      memset(&g_io_jobs[i], 0, sizeof(AsyncIOJob));
+    }
+  }
   for (i = 0; i < AMX_MAX_COROS; i++)
     free_coro(i);
   memset(g_tasks, 0, sizeof(g_tasks));

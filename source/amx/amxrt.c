@@ -7,14 +7,15 @@
 
 /* -------------------------------------------------------------------------
  * VMHeap: Real C malloc/free block allocator with virtual AMX addresses
- *   Address encoding: AMX_VMHEAP_TAG (0x80000000) | (block_id << 17) | byte_off
- *   - block_id: 1 .. 16383 (recycled via O(1) free-list on free)
- *   - byte_off: 0 .. 131068 (up to 32,767 cells = 128 KB per block)
+ *   Address encoding: AMX_VMHEAP_TAG (0x80000000) | (block_id << 18) | byte_off
+ *   - block_id: 1 .. 8191 (recycled via O(1) free-list on free)
+ *   - byte_off: 0 .. 262140 (up to 65,536 cells = 256 KB per block)
  * ------------------------------------------------------------------------- */
-#define VMHEAP_MAX_BLOCKS  16384
-#define VMHEAP_OFF_MASK    0x1FFFFU
-#define VMHEAP_ID_SHIFT    17
-#define VMHEAP_ID_MASK     0x3FFFU
+#define VMHEAP_MAX_BLOCKS  8192
+#define VMHEAP_OFF_MASK    0x3FFFFU
+#define VMHEAP_ID_SHIFT    18
+#define VMHEAP_ID_MASK     0x1FFFU
+#define VMHEAP_MAX_CELLS   ((VMHEAP_OFF_MASK + 1) / sizeof(cell))
 
 typedef struct s_vm_block {
   cell *cells;
@@ -112,7 +113,12 @@ static void rt_write_cell(AMX *amx, cell addr, cell val)
     *p = val;
 }
 
-/* Public helper for amxasync.c (readFileAsync) */
+/* Public helpers for amxasync.c (readFileAsync) */
+size_t amx_RtMaxStringLen(void)
+{
+  return (VMHEAP_MAX_CELLS > 1) ? (VMHEAP_MAX_CELLS - 1) : 0;
+}
+
 cell amx_RtCreateString(const char *s, size_t len)
 {
   size_t cap, i;
@@ -121,13 +127,20 @@ cell amx_RtCreateString(const char *s, size_t len)
 
   if (len == 0 || s == NULL)
     return 0;
+  if (len > amx_RtMaxStringLen())
+    len = amx_RtMaxStringLen();
   cap = (len < 8) ? 8 : len;
   ndata = vmheap_alloc_cells(cap + 1);
+  if (ndata == 0)
+    return 0;
   hdr = vmheap_alloc_cells(3);
   dp = vmheap_translate(ndata);
   hp = vmheap_translate(hdr);
-  if (dp == NULL || hp == NULL)
+  if (dp == NULL || hp == NULL) {
+    if (ndata != 0) vmheap_free_addr(ndata);
+    if (hdr != 0) vmheap_free_addr(hdr);
     return 0;
+  }
   for (i = 0; i < len; i++)
     dp[i] = (unsigned char)s[i];
   dp[len] = 0;
@@ -220,7 +233,11 @@ static cell AMX_NATIVE_CALL n_str_clone(AMX *amx, const cell *params)
   hdr = vmheap_alloc_cells(3);
   ndp = vmheap_translate(ndata);
   nhp = vmheap_translate(hdr);
-  if (ndp == NULL || nhp == NULL) return 0;
+  if (ndp == NULL || nhp == NULL) {
+    if (ndata != 0) vmheap_free_addr(ndata);
+    if (hdr != 0) vmheap_free_addr(hdr);
+    return 0;
+  }
   if (amx_GetAddr(amx, odata, &odp) == AMX_ERR_NONE && odp != NULL)
     memcpy(ndp, odp, slen * sizeof(cell));
   ndp[slen] = 0;
@@ -245,7 +262,11 @@ static cell AMX_NATIVE_CALL n_str_from_cstr(AMX *amx, const cell *params)
   hdr = vmheap_alloc_cells(3);
   ndp = vmheap_translate(ndata);
   nhp = vmheap_translate(hdr);
-  if (ndp == NULL || nhp == NULL) return 0;
+  if (ndp == NULL || nhp == NULL) {
+    if (ndata != 0) vmheap_free_addr(ndata);
+    if (hdr != 0) vmheap_free_addr(hdr);
+    return 0;
+  }
   memcpy(ndp, cp, slen * sizeof(cell));
   ndp[slen] = 0;
   nhp[0] = ndata;
@@ -288,7 +309,11 @@ static cell AMX_NATIVE_CALL n_str_sub(AMX *amx, const cell *params)
   hdr = vmheap_alloc_cells(3);
   ndp = vmheap_translate(ndata);
   nhp = vmheap_translate(hdr);
-  if (ndp == NULL || nhp == NULL) return 0;
+  if (ndp == NULL || nhp == NULL) {
+    if (ndata != 0) vmheap_free_addr(ndata);
+    if (hdr != 0) vmheap_free_addr(hdr);
+    return 0;
+  }
   if (hp != NULL && amx_GetAddr(amx, hp[0], &odp) == AMX_ERR_NONE && odp != NULL)
     memcpy(ndp, odp + low, (size_t)nlen * sizeof(cell));
   ndp[nlen] = 0;
@@ -340,7 +365,11 @@ static cell AMX_NATIVE_CALL n_str_concat(AMX *amx, const cell *params)
   hdr = vmheap_alloc_cells(3);
   ndp = vmheap_translate(ndata);
   nhp = vmheap_translate(hdr);
-  if (ndp == NULL || nhp == NULL) return 0;
+  if (ndp == NULL || nhp == NULL) {
+    if (ndata != 0) vmheap_free_addr(ndata);
+    if (hdr != 0) vmheap_free_addr(hdr);
+    return 0;
+  }
   if (alen > 0 && adp != NULL) memcpy(ndp, adp, alen * sizeof(cell));
   if (blen > 0 && bdp != NULL) memcpy(ndp + alen, bdp, blen * sizeof(cell));
   ndp[nlen] = 0;
@@ -373,7 +402,11 @@ static cell AMX_NATIVE_CALL n_str_append_cstr(AMX *amx, const cell *params)
   hdr = vmheap_alloc_cells(3);
   ndp = vmheap_translate(ndata);
   nhp = vmheap_translate(hdr);
-  if (ndp == NULL || nhp == NULL) return 0;
+  if (ndp == NULL || nhp == NULL) {
+    if (ndata != 0) vmheap_free_addr(ndata);
+    if (hdr != 0) vmheap_free_addr(hdr);
+    return 0;
+  }
   if (alen > 0 && adp != NULL) memcpy(ndp, adp, alen * sizeof(cell));
   if (blen > 0 && cp != NULL) memcpy(ndp + alen, cp, blen * sizeof(cell));
   ndp[nlen] = 0;
@@ -406,7 +439,11 @@ static cell AMX_NATIVE_CALL n_str_cstr_concat(AMX *amx, const cell *params)
   hdr = vmheap_alloc_cells(3);
   ndp = vmheap_translate(ndata);
   nhp = vmheap_translate(hdr);
-  if (ndp == NULL || nhp == NULL) return 0;
+  if (ndp == NULL || nhp == NULL) {
+    if (ndata != 0) vmheap_free_addr(ndata);
+    if (hdr != 0) vmheap_free_addr(hdr);
+    return 0;
+  }
   if (alen > 0 && cp != NULL) memcpy(ndp, cp, alen * sizeof(cell));
   if (blen > 0 && bdp != NULL) memcpy(ndp + alen, bdp, blen * sizeof(cell));
   ndp[nlen] = 0;
@@ -458,22 +495,69 @@ static cell AMX_NATIVE_CALL n_str_eq_cstr(AMX *amx, const cell *params)
 }
 
 /* -------------------------------------------------------------------------
- * Dynamic Slice Natives (C memcpy / memmove / malloc / free)
+ * Dynamic Slice Natives (Refcounted Backing Buffer + C memcpy/memmove)
+ *   Header (4 cells): [0]=data_addr, [1]=len, [2]=cap, [3]=base_addr
+ *   Backing block (cap + 1 cells): [0]=refcount, [1..cap]=elements
  * ------------------------------------------------------------------------- */
+static cell slice_buf_alloc(size_t cap)
+{
+  cell base;
+  cell *bp;
+  if (cap == 0)
+    return 0;
+  base = vmheap_alloc_cells(cap + 1);
+  bp = vmheap_translate(base);
+  if (bp == NULL)
+    return 0;
+  bp[0] = 1;
+  return base;
+}
+
+static void slice_buf_retain(cell base_addr)
+{
+  cell *bp;
+  if (base_addr == 0)
+    return;
+  bp = vmheap_translate(base_addr);
+  if (bp != NULL && bp[0] > 0)
+    bp[0]++;
+}
+
+static void slice_buf_release(cell base_addr)
+{
+  cell *bp;
+  if (base_addr == 0)
+    return;
+  bp = vmheap_translate(base_addr);
+  if (bp == NULL)
+    return;
+  bp[0]--;
+  if (bp[0] <= 0) {
+    bp[0] = 0;
+    vmheap_free_addr(base_addr);
+  }
+}
+
 static cell slice_make_impl(cell len, cell cap)
 {
-  cell data_addr = 0, hdr;
+  cell base_addr = 0, hdr;
   cell *hp;
   if (len < 0) len = 0;
   if (cap < len) cap = len;
-  hdr = vmheap_alloc_cells(3);
+  hdr = vmheap_alloc_cells(4);
   hp = vmheap_translate(hdr);
   if (hp == NULL) return 0;
-  if (cap > 0)
-    data_addr = vmheap_alloc_cells((size_t)cap);
-  hp[0] = data_addr;
+  if (cap > 0) {
+    base_addr = slice_buf_alloc((size_t)cap);
+    if (base_addr == 0) {
+      vmheap_free_addr(hdr);
+      return 0;
+    }
+  }
+  hp[0] = (base_addr != 0) ? (base_addr + (cell)sizeof(cell)) : 0;
   hp[1] = len;
   hp[2] = cap;
+  hp[3] = base_addr;
   return hdr;
 }
 
@@ -543,7 +627,7 @@ static cell AMX_NATIVE_CALL n_slice_sub(AMX *amx, const cell *params)
 {
   cell high, low, s, hdr;
   cell *hp = NULL, *nhp;
-  cell odata = 0, ocap = 0;
+  cell odata = 0, ocap = 0, obase = 0;
   if (params[0] < 3 * (cell)sizeof(cell)) return 0;
   high = params[1];
   low = params[2];
@@ -551,17 +635,20 @@ static cell AMX_NATIVE_CALL n_slice_sub(AMX *amx, const cell *params)
   if (s != 0 && amx_GetAddr(amx, s, &hp) == AMX_ERR_NONE && hp != NULL) {
     odata = hp[0];
     ocap = hp[2];
+    obase = hp[3];
   }
   if (low < 0 || high < low || high > ocap) {
     amx_RaiseError(amx, AMX_ERR_BOUNDS);
     return 0;
   }
-  hdr = vmheap_alloc_cells(3);
+  hdr = vmheap_alloc_cells(4);
   nhp = vmheap_translate(hdr);
   if (nhp == NULL) return 0;
+  slice_buf_retain(obase);
   nhp[0] = (odata != 0) ? (odata + low * (cell)sizeof(cell)) : 0;
   nhp[1] = high - low;
   nhp[2] = ocap - low;
+  nhp[3] = obase;
   return hdr;
 }
 
@@ -587,8 +674,8 @@ static cell AMX_NATIVE_CALL n_slice_sub_end(AMX *amx, const cell *params)
 static cell AMX_NATIVE_CALL n_slice_append_rev(AMX *amx, const cell *params)
 {
   int count, i;
-  cell s, odata = 0, olen = 0, ocap = 0, ndata, nlen, ncap, hdr;
-  cell *hp = NULL, *odp = NULL, *ndp, *nhp;
+  cell s, odata = 0, olen = 0, ocap = 0, obase = 0, ndata, nlen, ncap, nbase, hdr;
+  cell *hp = NULL, *odp = NULL, *ndp = NULL, *nhp;
   if (params[0] < 2 * (cell)sizeof(cell)) return 0;
   count = (int)params[1];
   if (count < 0) count = 0;
@@ -597,32 +684,49 @@ static cell AMX_NATIVE_CALL n_slice_append_rev(AMX *amx, const cell *params)
     odata = hp[0];
     olen = hp[1];
     ocap = hp[2];
+    obase = hp[3];
   }
   nlen = olen + count;
   ndata = odata;
   ncap = ocap;
+  nbase = obase;
   if (nlen > ocap) {
     ncap = (ocap < 4) ? 4 : (ocap * 2);
     while (ncap < nlen) ncap *= 2;
-    ndata = vmheap_alloc_cells((size_t)ncap);
+    nbase = slice_buf_alloc((size_t)ncap);
+    if (nbase == 0)
+      return s;
+    ndata = nbase + (cell)sizeof(cell);
     ndp = vmheap_translate(ndata);
     if (ndp != NULL && olen > 0 && odata != 0 &&
         amx_GetAddr(amx, odata, &odp) == AMX_ERR_NONE && odp != NULL) {
       memcpy(ndp, odp, (size_t)olen * sizeof(cell));
     }
-  } else {
+    slice_buf_release(obase);
+  } else if (ndata != 0) {
     amx_GetAddr(amx, ndata, &ndp);
   }
   if (ndp != NULL) {
     for (i = 0; i < count; i++)
       ndp[olen + i] = params[1 + count - i];
   }
-  hdr = vmheap_alloc_cells(3);
+  if (s != 0 && hp != NULL) {
+    hp[0] = ndata;
+    hp[1] = nlen;
+    hp[2] = ncap;
+    hp[3] = nbase;
+    return s;
+  }
+  hdr = vmheap_alloc_cells(4);
   nhp = vmheap_translate(hdr);
-  if (nhp == NULL) return 0;
+  if (nhp == NULL) {
+    slice_buf_release(nbase);
+    return 0;
+  }
   nhp[0] = ndata;
   nhp[1] = nlen;
   nhp[2] = ncap;
+  nhp[3] = nbase;
   return hdr;
 }
 
@@ -630,22 +734,29 @@ static cell AMX_NATIVE_CALL n_slice_append_rev(AMX *amx, const cell *params)
 static cell AMX_NATIVE_CALL n_slice_lit_rev(AMX *amx, const cell *params)
 {
   int count, i;
-  cell ndata, hdr;
+  cell nbase, ndata, hdr;
   cell *ndp, *nhp;
   (void)amx;
   if (params[0] < (cell)sizeof(cell)) return 0;
   count = (int)params[1];
   if (count <= 0) return 0;
-  ndata = vmheap_alloc_cells((size_t)count);
-  hdr = vmheap_alloc_cells(3);
+  nbase = slice_buf_alloc((size_t)count);
+  if (nbase == 0) return 0;
+  ndata = nbase + (cell)sizeof(cell);
+  hdr = vmheap_alloc_cells(4);
   ndp = vmheap_translate(ndata);
   nhp = vmheap_translate(hdr);
-  if (ndp == NULL || nhp == NULL) return 0;
+  if (ndp == NULL || nhp == NULL) {
+    slice_buf_release(nbase);
+    if (hdr != 0) vmheap_free_addr(hdr);
+    return 0;
+  }
   for (i = 0; i < count; i++)
     ndp[i] = params[1 + count - i];
   nhp[0] = ndata;
   nhp[1] = (cell)count;
   nhp[2] = (cell)count;
+  nhp[3] = nbase;
   return hdr;
 }
 
@@ -674,17 +785,15 @@ static cell AMX_NATIVE_CALL n_slice_free(AMX *amx, const cell *params)
   cell *hp = NULL;
   if (params[0] < (cell)sizeof(cell) || params[1] == 0) return 0;
   s = params[1];
-  if (amx_GetAddr(amx, s, &hp) == AMX_ERR_NONE && hp != NULL) {
-    if (hp[0] != 0)
-      vmheap_free_addr(hp[0]);
-  }
+  if (amx_GetAddr(amx, s, &hp) == AMX_ERR_NONE && hp != NULL)
+    slice_buf_release(hp[3]);
   vmheap_free_addr(s);
   return 0;
 }
 
 static cell AMX_NATIVE_CALL n_slice_clone(AMX *amx, const cell *params)
 {
-  cell s, ndata, hdr;
+  cell s, nbase, ndata, hdr;
   cell *hp = NULL, *odp = NULL, *ndp, *nhp;
   size_t slen, ncap;
   if (params[0] < (cell)sizeof(cell) || params[1] == 0) return 0;
@@ -692,23 +801,30 @@ static cell AMX_NATIVE_CALL n_slice_clone(AMX *amx, const cell *params)
   if (amx_GetAddr(amx, s, &hp) != AMX_ERR_NONE || hp == NULL) return 0;
   slen = (hp[1] > 0) ? (size_t)hp[1] : 0;
   ncap = (slen < 8) ? 8 : slen;
-  ndata = vmheap_alloc_cells(ncap);
-  hdr = vmheap_alloc_cells(3);
+  nbase = slice_buf_alloc(ncap);
+  if (nbase == 0) return 0;
+  ndata = nbase + (cell)sizeof(cell);
+  hdr = vmheap_alloc_cells(4);
   ndp = vmheap_translate(ndata);
   nhp = vmheap_translate(hdr);
-  if (ndp == NULL || nhp == NULL) return 0;
+  if (ndp == NULL || nhp == NULL) {
+    slice_buf_release(nbase);
+    if (hdr != 0) vmheap_free_addr(hdr);
+    return 0;
+  }
   if (slen > 0 && hp[0] != 0 && amx_GetAddr(amx, hp[0], &odp) == AMX_ERR_NONE && odp != NULL)
     memcpy(ndp, odp, slen * sizeof(cell));
   nhp[0] = ndata;
   nhp[1] = (cell)slen;
   nhp[2] = (cell)ncap;
+  nhp[3] = nbase;
   return hdr;
 }
 
 /* __slice_reserve(mincap, s) */
 static cell AMX_NATIVE_CALL n_slice_reserve(AMX *amx, const cell *params)
 {
-  cell mincap, s, ndata, odata, hdr;
+  cell mincap, s, nbase, ndata, odata, obase, hdr;
   cell *hp = NULL, *odp = NULL, *ndp, *nhp;
   cell cur_len, cur_cap;
   if (params[0] < 2 * (cell)sizeof(cell)) return 0;
@@ -716,13 +832,18 @@ static cell AMX_NATIVE_CALL n_slice_reserve(AMX *amx, const cell *params)
   s = params[2];
   if (mincap <= 0) return s;
   if (s == 0) {
-    ndata = vmheap_alloc_cells((size_t)mincap);
-    hdr = vmheap_alloc_cells(3);
+    nbase = slice_buf_alloc((size_t)mincap);
+    if (nbase == 0) return 0;
+    hdr = vmheap_alloc_cells(4);
     nhp = vmheap_translate(hdr);
-    if (nhp == NULL) return 0;
-    nhp[0] = ndata;
+    if (nhp == NULL) {
+      slice_buf_release(nbase);
+      return 0;
+    }
+    nhp[0] = nbase + (cell)sizeof(cell);
     nhp[1] = 0;
     nhp[2] = mincap;
+    nhp[3] = nbase;
     return hdr;
   }
   if (amx_GetAddr(amx, s, &hp) != AMX_ERR_NONE || hp == NULL) return s;
@@ -730,21 +851,28 @@ static cell AMX_NATIVE_CALL n_slice_reserve(AMX *amx, const cell *params)
   cur_cap = hp[2];
   if (cur_cap >= mincap) return s;
   odata = hp[0];
-  ndata = vmheap_alloc_cells((size_t)mincap);
+  obase = hp[3];
+  nbase = slice_buf_alloc((size_t)mincap);
+  if (nbase == 0) return s;
+  ndata = nbase + (cell)sizeof(cell);
   ndp = vmheap_translate(ndata);
-  if (ndp == NULL) return s;
+  if (ndp == NULL) {
+    slice_buf_release(nbase);
+    return s;
+  }
   if (cur_len > 0 && odata != 0 && amx_GetAddr(amx, odata, &odp) == AMX_ERR_NONE && odp != NULL)
     memcpy(ndp, odp, (size_t)cur_len * sizeof(cell));
-  if (odata != 0) vmheap_free_addr(odata);
+  slice_buf_release(obase);
   hp[0] = ndata;
   hp[2] = mincap;
+  hp[3] = nbase;
   return s;
 }
 
 /* __slice_shrink(s) */
 static cell AMX_NATIVE_CALL n_slice_shrink(AMX *amx, const cell *params)
 {
-  cell s, ndata, odata;
+  cell s, nbase, ndata, odata, obase;
   cell *hp = NULL, *odp = NULL, *ndp;
   cell cur_len, cur_cap;
   if (params[0] < (cell)sizeof(cell) || params[1] == 0) return 0;
@@ -754,20 +882,28 @@ static cell AMX_NATIVE_CALL n_slice_shrink(AMX *amx, const cell *params)
   cur_cap = hp[2];
   if (cur_cap <= cur_len) return s;
   odata = hp[0];
+  obase = hp[3];
   if (cur_len <= 0) {
-    if (odata != 0) vmheap_free_addr(odata);
+    slice_buf_release(obase);
     hp[0] = 0;
     hp[2] = 0;
+    hp[3] = 0;
     return s;
   }
-  ndata = vmheap_alloc_cells((size_t)cur_len);
+  nbase = slice_buf_alloc((size_t)cur_len);
+  if (nbase == 0) return s;
+  ndata = nbase + (cell)sizeof(cell);
   ndp = vmheap_translate(ndata);
-  if (ndp == NULL) return s;
+  if (ndp == NULL) {
+    slice_buf_release(nbase);
+    return s;
+  }
   if (odata != 0 && amx_GetAddr(amx, odata, &odp) == AMX_ERR_NONE && odp != NULL)
     memcpy(ndp, odp, (size_t)cur_len * sizeof(cell));
-  if (odata != 0) vmheap_free_addr(odata);
+  slice_buf_release(obase);
   hp[0] = ndata;
   hp[2] = cur_len;
+  hp[3] = nbase;
   return s;
 }
 
@@ -820,10 +956,15 @@ static cell AMX_NATIVE_CALL n_oop_clone(AMX *amx, const cell *params)
 
 static cell AMX_NATIVE_CALL n_oop_push_this(AMX *amx, const cell *params)
 {
-  (void)amx;
-  if (params[0] >= (cell)sizeof(cell) && g_oop_tp < OOP_THIS_MAX)
+  if (params[0] >= (cell)sizeof(cell)) {
+    if (g_oop_tp >= OOP_THIS_MAX) {
+      amx_RaiseError(amx, AMX_ERR_STACKERR);
+      return params[1];
+    }
     g_oop_this[g_oop_tp++] = params[1];
-  return (params[0] >= (cell)sizeof(cell)) ? params[1] : 0;
+    return params[1];
+  }
+  return 0;
 }
 
 static cell AMX_NATIVE_CALL n_oop_pop_this(AMX *amx, const cell *params)

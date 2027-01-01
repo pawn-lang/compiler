@@ -14,7 +14,8 @@
 #define JTYPE_ARRAY  5
 #define JTYPE_OBJECT 6
 
-#define JHANDLE_TAG  0x40000000
+#define JHANDLE_TAG     0x40000000
+#define JSON_MAX_DEPTH  128
 static cell jhandle_make(int id) { return (id > 0) ? (cell)(id | JHANDLE_TAG) : 0; }
 #define JHANDLE_MAKE(id) jhandle_make(id)
 #define JHANDLE_ID(h)    ((int)((h) & ~JHANDLE_TAG))
@@ -22,6 +23,8 @@ static cell jhandle_make(int id) { return (id > 0) ? (cell)(id | JHANDLE_TAG) : 
 typedef struct s_jnode {
   int used;
   int type;
+  int next_free;      /* O(1) free-list chain when used == 0 */
+  int visiting;       /* cycle guard for stringify / clone / free */
   cell ival;          /* bool (0/1), int, or float bits */
   char *sval;         /* for JTYPE_STRING */
   size_t slen;
@@ -35,6 +38,8 @@ typedef struct s_jnode {
 static JNode *g_nodes = NULL;
 static size_t g_node_cap = 0;
 static size_t g_node_count = 0; /* 1-based handles: index 1..g_node_count */
+static int g_free_node_head = 0;
+static int g_null_sentinel_id = 0;
 
 typedef struct s_jstatic_map {
   cell amx_addr;
@@ -63,14 +68,13 @@ static void cache_clear(void)
 
 static int jnode_alloc(int type)
 {
-  size_t i;
-  for (i = 1; i <= g_node_count; i++) {
-    if (!g_nodes[i].used) {
-      memset(&g_nodes[i], 0, sizeof(JNode));
-      g_nodes[i].used = 1;
-      g_nodes[i].type = type;
-      return (int)i;
-    }
+  if (g_free_node_head > 0 && (size_t)g_free_node_head <= g_node_count) {
+    int id = g_free_node_head;
+    g_free_node_head = g_nodes[id].next_free;
+    memset(&g_nodes[id], 0, sizeof(JNode));
+    g_nodes[id].used = 1;
+    g_nodes[id].type = type;
+    return id;
   }
   if (g_node_count + 1 >= g_node_cap) {
     size_t ncap = (g_node_cap < 256) ? 256 : (g_node_cap * 2);
@@ -87,6 +91,13 @@ static int jnode_alloc(int type)
   return (int)g_node_count;
 }
 
+static int jnode_null_const_id(void)
+{
+  if (g_null_sentinel_id == 0)
+    g_null_sentinel_id = jnode_alloc(JTYPE_NULL);
+  return g_null_sentinel_id;
+}
+
 static JNode *jnode_get(int id)
 {
   if (id <= 0 || (size_t)id > g_node_count)
@@ -96,27 +107,50 @@ static JNode *jnode_get(int id)
   return &g_nodes[id];
 }
 
-static void jnode_free_recursive(int id)
+static void jnode_free_recursive_depth(int id, int depth)
 {
-  JNode *n = jnode_get(id);
+  JNode *n;
   size_t i;
-  if (n == NULL)
+  if (id <= 0 || id == g_null_sentinel_id || depth > JSON_MAX_DEPTH)
     return;
+  n = jnode_get(id);
+  if (n == NULL || n->visiting)
+    return;
+  n->visiting = 1;
+  cache_clear();
   if (n->type == JTYPE_STRING) {
     free(n->sval);
   } else if (n->type == JTYPE_ARRAY) {
-    for (i = 0; i < n->len; i++)
-      jnode_free_recursive(n->items[i]);
-    free(n->items);
+    int *items = n->items;
+    size_t len = n->len;
+    n->items = NULL;
+    n->len = 0;
+    for (i = 0; i < len; i++)
+      jnode_free_recursive_depth(items[i], depth + 1);
+    free(items);
   } else if (n->type == JTYPE_OBJECT) {
-    for (i = 0; i < n->len; i++) {
-      free(n->keys[i]);
-      jnode_free_recursive(n->vals[i]);
+    char **keys = n->keys;
+    int *vals = n->vals;
+    size_t len = n->len;
+    n->keys = NULL;
+    n->vals = NULL;
+    n->len = 0;
+    for (i = 0; i < len; i++) {
+      free(keys[i]);
+      jnode_free_recursive_depth(vals[i], depth + 1);
     }
-    free(n->keys);
-    free(n->vals);
+    free(keys);
+    free(vals);
   }
+  n = &g_nodes[id];
   memset(n, 0, sizeof(JNode));
+  n->next_free = g_free_node_head;
+  g_free_node_head = id;
+}
+
+static void jnode_free_recursive(int id)
+{
+  jnode_free_recursive_depth(id, 0);
 }
 
 static int jnode_make_str_c(const char *s, size_t len)
@@ -149,6 +183,7 @@ static int jnode_arr_push_id(int arr_id, int val_id)
     n->cap = ncap;
   }
   n->items[n->len++] = val_id;
+  cache_clear();
   return arr_id;
 }
 
@@ -158,19 +193,26 @@ static int jnode_obj_set_c(int obj_id, const char *key, int val_id)
   size_t i;
   if (n == NULL || n->type != JTYPE_OBJECT || key == NULL)
     return obj_id;
+  cache_clear();
   for (i = 0; i < n->len; i++) {
     if (strcmp(n->keys[i], key) == 0) {
+      int old_id = n->vals[i];
       n->vals[i] = val_id;
+      if (old_id != val_id && old_id != 0)
+        jnode_free_recursive(old_id);
       return obj_id;
     }
   }
   if (n->len >= n->cap) {
     size_t ncap = (n->cap < 4) ? 4 : (n->cap * 2);
     char **nk = (char **)realloc(n->keys, ncap * sizeof(char *));
-    int *nv = (int *)realloc(n->vals, ncap * sizeof(int));
-    if (nk == NULL || nv == NULL)
+    int *nv;
+    if (nk == NULL)
       return obj_id;
     n->keys = nk;
+    nv = (int *)realloc(n->vals, ncap * sizeof(int));
+    if (nv == NULL)
+      return obj_id;
     n->vals = nv;
     n->cap = ncap;
   }
@@ -192,20 +234,20 @@ static int jnode_obj_get_c(int obj_id, const char *key)
   JNode *n = jnode_get(obj_id);
   size_t i;
   if (n == NULL || n->type != JTYPE_OBJECT || key == NULL)
-    return jnode_alloc(JTYPE_NULL);
+    return jnode_null_const_id();
   for (i = 0; i < n->len; i++) {
     if (strcmp(n->keys[i], key) == 0)
       return n->vals[i];
   }
-  return jnode_alloc(JTYPE_NULL);
+  return jnode_null_const_id();
 }
 
-static int jnode_clone_recursive(int id)
+static int jnode_clone_recursive_depth(int id, int depth)
 {
   JNode *n = jnode_get(id);
   int dst;
   size_t i;
-  if (n == NULL)
+  if (n == NULL || depth > JSON_MAX_DEPTH || n->visiting)
     return jnode_alloc(JTYPE_NULL);
   switch (n->type) {
   case JTYPE_NULL:
@@ -215,37 +257,48 @@ static int jnode_clone_recursive(int id)
   case JTYPE_FLOAT:
     dst = jnode_alloc(n->type);
     if (jnode_get(dst) != NULL)
-      jnode_get(dst)->ival = n->ival;
+      jnode_get(dst)->ival = jnode_get(id)->ival;
     return dst;
   case JTYPE_STRING:
     return jnode_make_str_c(n->sval, n->slen);
   case JTYPE_ARRAY:
+    n->visiting = 1;
     dst = jnode_alloc(JTYPE_ARRAY);
-    for (i = 0; i < n->len; i++) {
-      int child = jnode_clone_recursive(n->items[i]);
+    n = jnode_get(id);
+    for (i = 0; n != NULL && i < n->len; i++) {
+      int child = jnode_clone_recursive_depth(n->items[i], depth + 1);
       n = jnode_get(id); /* re-fetch after possible realloc */
       jnode_arr_push_id(dst, child);
     }
+    if (n != NULL) n->visiting = 0;
     return dst;
   case JTYPE_OBJECT:
+    n->visiting = 1;
     dst = jnode_alloc(JTYPE_OBJECT);
-    for (i = 0; i < n->len; i++) {
+    n = jnode_get(id);
+    for (i = 0; n != NULL && i < n->len; i++) {
       char *kcopy = NULL;
       int child;
       size_t klen = strlen(n->keys[i]);
       kcopy = (char *)malloc(klen + 1);
       if (kcopy != NULL) memcpy(kcopy, n->keys[i], klen + 1);
-      child = jnode_clone_recursive(n->vals[i]);
+      child = jnode_clone_recursive_depth(n->vals[i], depth + 1);
       n = jnode_get(id); /* re-fetch after possible realloc */
       if (kcopy != NULL) {
         jnode_obj_set_c(dst, kcopy, child);
         free(kcopy);
       }
     }
+    if (n != NULL) n->visiting = 0;
     return dst;
   default:
     return jnode_alloc(JTYPE_NULL);
   }
+}
+
+static int jnode_clone_recursive(int id)
+{
+  return jnode_clone_recursive_depth(id, 0);
 }
 
 /* -------------------------------------------------------------------------
@@ -318,9 +371,13 @@ static void sbuf_ensure(SBuf *b, size_t extra)
 {
   if (b->len + extra + 1 > b->cap) {
     size_t ncap = (b->cap < 64) ? 64 : (b->cap * 2);
+    char *nd;
     while (ncap < b->len + extra + 1)
       ncap *= 2;
-    b->data = (char *)realloc(b->data, ncap);
+    nd = (char *)realloc(b->data, ncap);
+    if (nd == NULL)
+      return;
+    b->data = nd;
     b->cap = ncap;
   }
 }
@@ -357,16 +414,20 @@ static void sbuf_escape_str(SBuf *b, const char *s, size_t n)
     else if (c == '\t') sbuf_puts(b, "\\t", 2);
     else if (c == '\b') sbuf_puts(b, "\\b", 2);
     else if (c == '\f') sbuf_puts(b, "\\f", 2);
-    else                sbuf_putc(b, (char)c);
+    else if (c < 0x20) {
+      char esc[8];
+      int l = snprintf(esc, sizeof(esc), "\\u%04x", (unsigned int)c);
+      if (l > 0) sbuf_puts(b, esc, (size_t)l);
+    } else sbuf_putc(b, (char)c);
   }
   sbuf_putc(b, '"');
 }
 
-static void stringify_node(SBuf *b, int id)
+static void stringify_node_depth(SBuf *b, int id, int depth)
 {
   JNode *n = jnode_get(id);
   size_t i;
-  if (n == NULL) {
+  if (n == NULL || depth > JSON_MAX_DEPTH || n->visiting) {
     sbuf_puts(b, "null", 4);
     return;
   }
@@ -395,27 +456,36 @@ static void stringify_node(SBuf *b, int id)
     sbuf_escape_str(b, n->sval ? n->sval : "", n->slen);
     break;
   case JTYPE_ARRAY:
+    n->visiting = 1;
     sbuf_putc(b, '[');
     for (i = 0; i < n->len; i++) {
       if (i > 0) sbuf_putc(b, ',');
-      stringify_node(b, n->items[i]);
+      stringify_node_depth(b, n->items[i], depth + 1);
     }
     sbuf_putc(b, ']');
+    n->visiting = 0;
     break;
   case JTYPE_OBJECT:
+    n->visiting = 1;
     sbuf_putc(b, '{');
     for (i = 0; i < n->len; i++) {
       if (i > 0) sbuf_putc(b, ',');
       sbuf_escape_str(b, n->keys[i], strlen(n->keys[i]));
       sbuf_putc(b, ':');
-      stringify_node(b, n->vals[i]);
+      stringify_node_depth(b, n->vals[i], depth + 1);
     }
     sbuf_putc(b, '}');
+    n->visiting = 0;
     break;
   default:
     sbuf_puts(b, "null", 4);
     break;
   }
+}
+
+static void stringify_node(SBuf *b, int id)
+{
+  stringify_node_depth(b, id, 0);
 }
 
 static void prepare_str_cache(int id, int mode)
@@ -459,6 +529,7 @@ typedef struct s_jparser {
   const char *src;
   size_t pos;
   size_t len;
+  int depth;
 } JParser;
 
 static void jp_ws(JParser *p)
@@ -553,7 +624,7 @@ static int jp_parse_value(JParser *p)
 {
   char c;
   jp_ws(p);
-  if (p->pos >= p->len)
+  if (p->pos >= p->len || p->depth >= JSON_MAX_DEPTH)
     return jnode_alloc(JTYPE_NULL);
   c = p->src[p->pos];
   if (c == '"') {
@@ -566,9 +637,11 @@ static int jp_parse_value(JParser *p)
   if (c == '{') {
     int obj = jnode_alloc(JTYPE_OBJECT);
     p->pos++;
+    p->depth++;
     jp_ws(p);
     if (p->pos < p->len && p->src[p->pos] == '}') {
       p->pos++;
+      p->depth--;
       return obj;
     }
     while (p->pos < p->len) {
@@ -596,14 +669,17 @@ static int jp_parse_value(JParser *p)
       }
       break;
     }
+    p->depth--;
     return obj;
   }
   if (c == '[') {
     int arr = jnode_alloc(JTYPE_ARRAY);
     p->pos++;
+    p->depth++;
     jp_ws(p);
     if (p->pos < p->len && p->src[p->pos] == ']') {
       p->pos++;
+      p->depth--;
       return arr;
     }
     while (p->pos < p->len) {
@@ -620,6 +696,7 @@ static int jp_parse_value(JParser *p)
       }
       break;
     }
+    p->depth--;
     return arr;
   }
   if (c == 't' && p->pos + 4 <= p->len && memcmp(p->src + p->pos, "true", 4) == 0) {
@@ -649,6 +726,7 @@ static int parse_json_str(const char *s, size_t len)
   p.src = s ? s : "";
   p.pos = 0;
   p.len = len;
+  p.depth = 0;
   return jp_parse_value(&p);
 }
 
@@ -685,6 +763,7 @@ static int env_make_val(const char *val, size_t vlen, int quoted)
         p.src = val;
         p.pos = 0;
         p.len = vlen;
+        p.depth = 0;
         return jp_parse_number(&p);
       }
     }
@@ -950,8 +1029,13 @@ static cell AMX_NATIVE_CALL n_json_arr_set(AMX *amx, const cell *params)
   val_id = jnode_resolve(amx, params[1]);
   n = jnode_get(arr_id);
   idx = (int)params[2];
-  if (n != NULL && n->type == JTYPE_ARRAY && idx >= 0 && (size_t)idx < n->len)
+  if (n != NULL && n->type == JTYPE_ARRAY && idx >= 0 && (size_t)idx < n->len) {
+    int old_id = n->items[idx];
     n->items[idx] = val_id;
+    cache_clear();
+    if (old_id != val_id && old_id != 0)
+      jnode_free_recursive(old_id);
+  }
   return params[3];
 }
 
@@ -960,13 +1044,13 @@ static cell AMX_NATIVE_CALL n_json_arr_get(AMX *amx, const cell *params)
 {
   JNode *n;
   int arr_id, idx;
-  if (params[0] < 2 * (cell)sizeof(cell)) return JHANDLE_MAKE(jnode_alloc(JTYPE_NULL));
+  if (params[0] < 2 * (cell)sizeof(cell)) return JHANDLE_MAKE(jnode_null_const_id());
   arr_id = jnode_resolve(amx, params[2]);
   n = jnode_get(arr_id);
   idx = (int)params[1];
   if (n != NULL && n->type == JTYPE_ARRAY && idx >= 0 && (size_t)idx < n->len)
     return JHANDLE_MAKE(n->items[idx]);
-  return JHANDLE_MAKE(jnode_alloc(JTYPE_NULL));
+  return JHANDLE_MAKE(jnode_null_const_id());
 }
 
 /* __json_obj_set(val, key_str, obj) */
@@ -1002,7 +1086,7 @@ static cell AMX_NATIVE_CALL n_json_obj_get(AMX *amx, const cell *params)
 {
   char *key;
   int obj_id, res;
-  if (params[0] < 2 * (cell)sizeof(cell)) return JHANDLE_MAKE(jnode_alloc(JTYPE_NULL));
+  if (params[0] < 2 * (cell)sizeof(cell)) return JHANDLE_MAKE(jnode_null_const_id());
   obj_id = jnode_resolve(amx, params[2]);
   key = read_pawn_dynstr(amx, params[1], NULL);
   res = jnode_obj_get_c(obj_id, key);
@@ -1015,7 +1099,7 @@ static cell AMX_NATIVE_CALL n_json_obj_get_cstr(AMX *amx, const cell *params)
 {
   char *key;
   int obj_id, res;
-  if (params[0] < 2 * (cell)sizeof(cell)) return JHANDLE_MAKE(jnode_alloc(JTYPE_NULL));
+  if (params[0] < 2 * (cell)sizeof(cell)) return JHANDLE_MAKE(jnode_null_const_id());
   obj_id = jnode_resolve(amx, params[2]);
   key = read_pawn_cstr(amx, params[1], NULL);
   res = jnode_obj_get_c(obj_id, key);
@@ -1233,6 +1317,8 @@ int AMXEXPORT amx_JsonCleanup(AMX *amx)
   }
   g_node_cap = 0;
   g_node_count = 0;
+  g_free_node_head = 0;
+  g_null_sentinel_id = 0;
   free(g_static_map);
   g_static_map = NULL;
   g_static_count = 0;
