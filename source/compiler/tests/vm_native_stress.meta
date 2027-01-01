@@ -1,0 +1,7 @@
+{
+  'test_type': 'runtime',
+  'extra_args': ['-V+'],
+  'output': """VMNativeStress OK
+vm_native_stress.amx returns 0""",
+  'should_fail': False
+}

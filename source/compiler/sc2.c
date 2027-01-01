@@ -2656,9 +2656,11 @@ static int command(void)
             lptr=getstring((unsigned char*)name,sizeof name,lptr);
           } else {
             int i;
-            for (i=0; i<sizeof name && alphanum(*lptr); i++,lptr++)
+            for (i=0; i<pc_namemax && alphanum(*lptr); i++,lptr++)
               name[i]=*lptr;
             name[i]='\0';
+            while (alphanum(*lptr))
+              lptr++;
           } /* if */
           if (!cp_set(name))
             error(108);         /* codepage mapping file not found */
@@ -2771,9 +2773,11 @@ static int command(void)
             /* get the name */
             while (*lptr<=' ' && *lptr!='\0')
               lptr++;
-            for (i=0; i<sizeof name && alphanum(*lptr); i++,lptr++)
+            for (i=0; i<pc_namemax && alphanum(*lptr); i++,lptr++)
               name[i]=*lptr;
             name[i]='\0';
+            while (alphanum(*lptr))
+              lptr++;
             /* get the symbol */
             sym=findloc(name);
             if (sym==NULL)
@@ -2802,9 +2806,11 @@ static int command(void)
             /* get the name */
             while (*lptr<=' ' && *lptr!='\0')
               lptr++;
-            for (i=0; i<sizeof name && alphanum(*lptr); i++,lptr++)
+            for (i=0; i<pc_namemax && alphanum(*lptr); i++,lptr++)
               name[i]=*lptr;
             name[i]='\0';
+            while (alphanum(*lptr))
+              lptr++;
             /* get the symbol */
             sym=findloc(name);
             if (sym==NULL)

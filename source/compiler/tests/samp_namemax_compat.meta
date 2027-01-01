@@ -1,0 +1,7 @@
+{
+  'test_type': 'output_check',
+  'extra_args': ['--target=samp'],
+  'errors': """
+samp_namemax_compat.pwn(1) : warning 200: symbol "very_long_identifier_name_that_" is truncated to 31 characters
+"""
+}

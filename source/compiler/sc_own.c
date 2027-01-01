@@ -90,7 +90,7 @@ static own_entry_t *own_add(symbol *sym)
     e->own_mode = sym->own_mode;
     e->own_mut = sym->own_mut;
     e->own_const = sym->own_const;
-    e->scope = (sym->vclass == sLOCAL) ? nestlevel : -1;
+    e->scope = (sym->vclass == sLOCAL) ? sym->compound : -1;
     e->decl_line = sym->own_decl_line;
     e->decl_file = sym->own_decl_file;
   }
@@ -293,7 +293,7 @@ SC_FUNC void own_register(symbol *sym, int mode, int is_mut, int is_const)
   e->own_mode = (char)mode;
   e->own_mut = (char)is_mut;
   e->own_const = (char)is_const;
-  e->scope = sym->vclass == sLOCAL ? nestlevel : -1;
+  e->scope = (sym->vclass == sLOCAL) ? sym->compound : -1;
   e->decl_line = fline;
   e->decl_file = sym->own_decl_file;
   if (mode == owBORROWED && is_mut)
@@ -687,7 +687,7 @@ SC_FUNC void own_check_store(symbol *dest, int expr_kind, symbol *expr_sym)
     de->own_mode = owOWNED;
     de->own_mut = 0;
     de->own_const = 0;
-    de->scope = dest->vclass == sLOCAL ? nestlevel : -1;
+    de->scope = (dest->vclass == sLOCAL) ? dest->compound : -1;
     if (de->decl_line == 0)
       de->decl_line = dest->own_decl_line;
     return;

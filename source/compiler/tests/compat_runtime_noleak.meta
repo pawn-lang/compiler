@@ -1,0 +1,6 @@
+{
+  'test_type': 'runtime',
+  'output': """CompatNoLeak OK
+compat_runtime_noleak.amx returns 0""",
+  'should_fail': False
+}

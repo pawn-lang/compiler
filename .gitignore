@@ -8,3 +8,4 @@ agy
 *.pch
 source/compiler/tests/*.amx
 source/compiler/tests/*.lst
+source/compiler/tests/_test_*.txt

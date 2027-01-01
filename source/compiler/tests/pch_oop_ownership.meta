@@ -1,0 +1,6 @@
+{
+  'test_type': 'runtime',
+  'output': """PCH OOP Ownership OK
+pch_oop_ownership.amx returns 0""",
+  'should_fail': False
+}

@@ -1,0 +1,6 @@
+{
+  'test_type': 'runtime',
+  'output': """OwnershipLoopSlice OK
+ownership_loop_slice.amx returns 0""",
+  'should_fail': False
+}
