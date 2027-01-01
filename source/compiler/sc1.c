@@ -3272,6 +3272,13 @@ static void declfuncvar(int fpublic,int fstatic,int fstock,int fconst)
         sc_pending_class_id=cid;
         got_strict_var=TRUE;
       }
+    } else {
+      int om=owNONE,omu=FALSE,omc=FALSE;
+      if (own_parse_qualifier(&om,&omu,&omc)) {
+        sc_pending_own_mode=om;
+        sc_pending_own_mut=omu;
+        sc_pending_own_const=omc;
+      }
     }
   }
   /* only variables can be "const" or both "public" and "stock" */
@@ -3577,6 +3584,8 @@ static void declglb(char *firstname,int firsttag,int fpublic,int fstatic,int fst
           try_parse_colon_strict_type(&tag,&is_string,&stype,&cid);
           if (stype!=stNONE)
             own_parse_qualifier(&own_mode,&own_mut,&own_const);
+        } else {
+          own_parse_qualifier(&own_mode,&own_mut,&own_const);
         }
       }
     } /* if */
@@ -3968,6 +3977,10 @@ static int declloc(int fstatic)
         own_mode=om; own_mut=omu; own_const=omc;
         if (stype==stANY)
           was_explicit_any=TRUE;
+      } else {
+        int om=owNONE,omu=FALSE,omc=FALSE;
+        own_parse_qualifier(&om,&omu,&omc);
+        own_mode=om; own_mut=omu; own_const=omc;
       }
     }
     if (name[0]==PUBLIC_CHAR)
@@ -6064,6 +6077,8 @@ static int declargs(symbol *sym,int chkshadow)
             tags[0]=ttag;
             numtags=1;
           }
+        } else if (is_slice) {
+          own_parse_qualifier(&own_mode,&own_mut,&own_const);
         }
       finish_arg:
         if (argcnt>=sMAXARGS)
@@ -7788,22 +7803,52 @@ static void statement(int *lastindent,int allow_decl)
         if (own_check_delete(sc_last_expr_own_sym))
           own_mark_destroyed(sc_last_expr_own_sym);
       }
-      if (sc_last_expr_strict_type==stCLASS && sc_last_expr_class_id>0) {
-        class_info_t *dcls=oop_find_class_by_id(sc_last_expr_class_id);
-        if (dcls!=NULL && oop_has_any_dtor(dcls)) {
-          pushreg(sPRI); /* save obj */
-          oop_emit_dtor_call(dcls);
-          popreg(sPRI);  /* restore obj */
-        }
-      }
-      {
-        symbol *fsym=findglb("__rt_heap_free",sGLOBAL);
+      if (sc_last_expr_strict_type==stJSON) {
+        symbol *fsym=findglb("__json_destroy",sGLOBAL);
+        sc_need_json_rt=TRUE;
         pushreg(sPRI);
         pushval(sizeof(cell));
         if (fsym!=NULL && fsym->ident==iFUNCTN) {
           ffcall(fsym,NULL,1);
           if (sc_status!=statSKIP)
             markusage(fsym,uREAD);
+        }
+      } else if (sc_last_expr_is_string) {
+        symbol *fsym=findglb("__str_free",sGLOBAL);
+        pushreg(sPRI);
+        pushval(sizeof(cell));
+        if (fsym!=NULL && fsym->ident==iFUNCTN) {
+          ffcall(fsym,NULL,1);
+          if (sc_status!=statSKIP)
+            markusage(fsym,uREAD);
+        }
+      } else if (sc_last_expr_is_slice) {
+        symbol *fsym=findglb("__slice_free",sGLOBAL);
+        pushreg(sPRI);
+        pushval(sizeof(cell));
+        if (fsym!=NULL && fsym->ident==iFUNCTN) {
+          ffcall(fsym,NULL,1);
+          if (sc_status!=statSKIP)
+            markusage(fsym,uREAD);
+        }
+      } else {
+        if (sc_last_expr_strict_type==stCLASS && sc_last_expr_class_id>0) {
+          class_info_t *dcls=oop_find_class_by_id(sc_last_expr_class_id);
+          if (dcls!=NULL && oop_has_any_dtor(dcls)) {
+            pushreg(sPRI); /* save obj */
+            oop_emit_dtor_call(dcls);
+            popreg(sPRI);  /* restore obj */
+          }
+        }
+        {
+          symbol *fsym=findglb("__rt_heap_free",sGLOBAL);
+          pushreg(sPRI);
+          pushval(sizeof(cell));
+          if (fsym!=NULL && fsym->ident==iFUNCTN) {
+            ffcall(fsym,NULL,1);
+            if (sc_status!=statSKIP)
+              markusage(fsym,uREAD);
+          }
         }
       }
       lastst=tEXPR;
@@ -7878,10 +7923,12 @@ static void compound(int stmt_sameline,int starttok)
       count_stmt++;
     } /* if */
   } /* while */
-  if (lastst!=tRETURN) {
+  if (lastst!=tRETURN && lastst!=tBREAK && lastst!=tCONTINUE && lastst!=tGOTO) {
     own_scope_cleanup(nestlevel);
     if (nestlevel >= 1 || (curfunc->flags & flagNAKED)==0)
       destructsymbols(&loctab,nestlevel);
+  } else {
+    own_scope_pop(nestlevel);
   }
   if (lastst!=tRETURN && lastst!=tGOTO && lastst!=tBREAK && lastst!=tCONTINUE)
     if (nestlevel >= 1 || (curfunc->flags & flagNAKED)==0)
@@ -8280,6 +8327,7 @@ static int dofor(void)
   assert(ptr!=NULL);
   ptr[wqBRK]=(int)declared;
   ptr[wqCONT]=(int)declared;
+  ptr[wqNEST]=nestlevel;
   jumplabel(skiplab);               /* skip expression 3 1st time */
   setlabel(wq[wqLOOP]);             /* "continue" goes to this label: expr3 */
   setline(TRUE);
@@ -8325,6 +8373,7 @@ static int dofor(void)
     /* Clean up the space and the symbol table for the local
      * variable in "expr1".
      */
+    own_scope_cleanup(nestlevel);
     destructsymbols(&loctab,nestlevel);
     modstk((int)(declared-save_decl)*sizeof(cell));
     testsymbols(&loctab,nestlevel,FALSE,TRUE);  /* look for unused block locals */
@@ -8758,6 +8807,8 @@ static void dogoto(void)
 
   if (lex(&val,&st)==tSYMBOL) {
     sym=fetchlab(st);
+    if ((sym->usage & uDEFINE)!=0 && sym->compound < nestlevel)
+      own_scope_cleanup_jump(sym->compound + 1, FALSE);
     jumplabel((int)sym->addr);
     sym->usage|=uREAD;  /* set "uREAD" bit */
     // ??? if the label is defined (check sym->usage & uDEFINE), check
@@ -10479,7 +10530,7 @@ static void doreturn(void)
     } /* if */
     rettype|=uRETNONE;                  /* function does not return anything */
   } /* if */
-  own_scope_cleanup(-1);                /* deterministically destroy live owned locals */
+  own_scope_cleanup_jump(0, TRUE);      /* deterministically destroy live owned locals */
   destructsymbols(&loctab,0);           /* call destructor for *all* locals */
   modstk((int)declared*sizeof(cell));   /* end of function, remove *all*
                                          * local variables */
@@ -10507,6 +10558,7 @@ static void dobreak(void)
   needtoken(tTERM);
   if (ptr==NULL)
     return;
+  own_scope_cleanup_jump(ptr[wqNEST] + 1, FALSE);
   destructsymbols(&loctab,nestlevel);
   modstk(((int)declared-ptr[wqBRK])*sizeof(cell));
   jumplabel(ptr[wqEXIT]);
@@ -10520,6 +10572,7 @@ static void docont(void)
   needtoken(tTERM);
   if (ptr==NULL)
     return;
+  own_scope_cleanup_jump(ptr[wqNEST] + 1, FALSE);
   destructsymbols(&loctab,nestlevel);
   modstk(((int)declared-ptr[wqCONT])*sizeof(cell));
   jumplabel(ptr[wqLOOP]);
@@ -10551,7 +10604,7 @@ static void doexit(void)
   } /* if */
   ldconst(tag,sALT);
   exporttag(tag);
-  own_scope_cleanup(-1);                /* deterministically destroy live owned locals */
+  own_scope_cleanup_jump(0, TRUE);      /* deterministically destroy live owned locals */
   destructsymbols(&loctab,0);           /* call destructor for *all* locals */
   ffabort(xEXIT);
 }
@@ -10687,6 +10740,7 @@ static void addwhile(int *ptr)
   ptr[wqCONT]=(int)declared;    /* for "continue", possibly adjusted later */
   ptr[wqLOOP]=getlabel();
   ptr[wqEXIT]=getlabel();
+  ptr[wqNEST]=nestlevel;
   if (wqptr>=(wq+wqTABSZ-wqSIZE))
     error(102,"loop table");    /* loop table overflow (too many active loops)*/
   k=0;

@@ -51,6 +51,8 @@ SC_FUNC void own_check_store(symbol *dest, int expr_kind, symbol *expr_sym);
 
 /* Scope cleanup & deterministic destruction */
 SC_FUNC void own_scope_cleanup(int level);
+SC_FUNC void own_scope_cleanup_jump(int min_level, int save_pri);
+SC_FUNC void own_scope_pop(int level);
 SC_FUNC int  own_scope_has_borrow_of(symbol *owner);
 
 /* Conservative control-flow merges */

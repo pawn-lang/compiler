@@ -253,6 +253,9 @@ SC_FUNC void own_register(symbol *sym, int mode, int is_mut, int is_const)
     } else if ((sym->flags & flagSTRING) != 0) {
       symbol *fs = own_find_runtime("__str_free");
       if (fs != NULL) markusage(fs, uREAD);
+    } else if ((sym->flags & flagSLICE) != 0) {
+      symbol *fs = own_find_runtime("__slice_free");
+      if (fs != NULL) markusage(fs, uREAD);
     } else {
       symbol *fs = own_find_runtime("__rt_heap_free");
       if (fs != NULL) markusage(fs, uREAD);
@@ -646,7 +649,8 @@ SC_FUNC void own_check_store(symbol *dest, int expr_kind, symbol *expr_sym)
            (sc_last_expr_strict_type == stJSON ||
             sc_last_expr_strict_type == stSTRING ||
             sc_last_expr_strict_type == stCLASS ||
-            sc_last_expr_is_string));
+            sc_last_expr_is_string ||
+            sc_last_expr_is_slice));
   de = own_find(dest);
   if (de == NULL)
     de = own_add(dest);
@@ -835,6 +839,10 @@ SC_FUNC void own_emit_destroy(symbol *sym)
     sc_need_slice_rt = TRUE;
     pushreg(sPRI);
     own_emit_rt_call("__str_free", 1);
+  } else if ((sym->flags & flagSLICE) != 0) {
+    sc_need_slice_rt = TRUE;
+    pushreg(sPRI);
+    own_emit_rt_call("__slice_free", 1);
   } else if (sym->strict_type == stCLASS &&
              (cls = oop_find_class_by_id(sym->class_id)) != NULL &&
              oop_has_any_dtor(cls)) {
@@ -962,6 +970,49 @@ SC_FUNC void own_scope_cleanup(int level)
       popreg(sPRI);
   }
   /* 4. Remove entries belonging to this scope. */
+  for (i = g_count - 1; i >= 0; i--) {
+    own_entry_t *e = &g_entries[i];
+    int match = (level < 0) ? (e->scope >= 0) : (e->scope == level);
+    if (match)
+      own_drop_index(i);
+  }
+}
+
+SC_FUNC void own_scope_cleanup_jump(int min_level, int save_pri)
+{
+  int i, saved = FALSE;
+  if (!g_active)
+    return;
+  /* Emit deterministic destruction for all live owned locals in scopes
+   * >= min_level without mutating/dropping tracking entries so outer
+   * fallthrough paths after conditional break/continue/return/goto stay accurate. */
+  for (i = g_count - 1; i >= 0; i--) {
+    own_entry_t *e = &g_entries[i];
+    if (e->scope < min_level)
+      continue;
+    if (e->own_mode == owOWNED && e->state == OWN_ST_LIVE) {
+      if (save_pri && !saved) {
+        pushreg(sPRI);
+        saved = TRUE;
+      }
+      own_emit_destroy(e->sym);
+    }
+  }
+  if (saved)
+    popreg(sPRI);
+}
+
+SC_FUNC void own_scope_pop(int level)
+{
+  int i;
+  if (!g_active)
+    return;
+  for (i = g_count - 1; i >= 0; i--) {
+    own_entry_t *e = &g_entries[i];
+    int match = (level < 0) ? (e->scope >= 0) : (e->scope == level);
+    if (match && e->own_mode == owBORROWED)
+      own_end_borrow(e->sym);
+  }
   for (i = g_count - 1; i >= 0; i--) {
     own_entry_t *e = &g_entries[i];
     int match = (level < 0) ? (e->scope >= 0) : (e->scope == level);

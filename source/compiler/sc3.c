@@ -984,6 +984,7 @@ SC_FUNC int expression(cell *val,int *tag,symbol **symptr,int chkfuncresult)
   sc_last_expr_ident=lval.ident;
   sc_last_expr_constval=(lval.ident==iCONSTEXPR) ? lval.constval : 0;
   sc_last_expr_is_string=lval.is_string;
+  sc_last_expr_is_slice=lval.is_slice;
   sc_last_expr_strict_type=lval.strict_type;
   sc_last_expr_is_json_elem=lval.is_json_elem;
   sc_last_expr_is_file_read=lval.is_file_read;
@@ -1220,6 +1221,7 @@ static int hier14(value *lval1)
     if (lval3.ident==iVARIABLE && lval3.sym!=NULL &&
         (lval3.sym->own_mode!=owNONE || lval2.own_expr!=oexNONE ||
          (lval2.own_sym!=NULL && lval2.own_sym->own_mode!=owNONE))) {
+      sc_last_expr_is_slice=lval2.is_slice;
       own_check_store(lval3.sym,lval2.own_expr,lval2.own_sym);
     }
     clear_value(lval1);
@@ -1398,6 +1400,7 @@ static int hier14(value *lval1)
     if (lval3.ident==iVARIABLE && lval3.sym!=NULL &&
         (lval3.sym->own_mode!=owNONE || lval2.own_expr!=oexNONE ||
          (lval2.own_sym!=NULL && lval2.own_sym->own_mode!=owNONE))) {
+      sc_last_expr_is_slice=lval2.is_slice;
       own_check_store(lval3.sym,lval2.own_expr,lval2.own_sym);
     }
     if (lval3.strict_type==stNONE)
@@ -4252,7 +4255,7 @@ static int nesting=0;
             else
               check_strict_type_ex(arg[argidx].strict_type,arg[argidx].class_id,lval.strict_type,lval.class_id,lval.tag,lval.ident,lval.is_string);
             if (arg[argidx].own_mode!=owNONE || lval.own_expr!=oexNONE)
-              own_check_call_arg(&arg[argidx],lval.own_expr,lval.own_sym,lval.strict_type,lval.is_string);
+              own_check_call_arg(&arg[argidx],lval.own_expr,lval.own_sym,lval.strict_type,(lval.is_string || lval.is_slice));
           } else {
             if (lval.ident==iLABEL || lval.ident==iFUNCTN || lval.ident==iREFFUNC
                 || lval.ident==iARRAY || lval.ident==iREFARRAY)

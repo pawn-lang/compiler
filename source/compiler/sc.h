@@ -399,6 +399,7 @@ enum {
   wqCONT,       /* used to restore stack for "continue" */
   wqLOOP,       /* loop start label number */
   wqEXIT,       /* loop exit label number (jump if false) */
+  wqNEST,       /* nestlevel immediately outside the loop body */
   /* --- */
   wqSIZE        /* "while queue" size */
 };
@@ -1126,6 +1127,7 @@ SC_VDECL int sc_slice_rt_injected;
 SC_VDECL int sc_last_expr_ident;
 SC_VDECL cell sc_last_expr_constval;
 SC_VDECL int sc_last_expr_is_string;
+SC_VDECL int sc_last_expr_is_slice;
 SC_VDECL int sc_last_expr_strict_type;
 SC_VDECL int sc_last_expr_is_json_elem;
 SC_VDECL int sc_last_expr_is_file_read;

@@ -668,6 +668,20 @@ static cell AMX_NATIVE_CALL n_slice_copy(AMX *amx, const cell *params)
   return n;
 }
 
+static cell AMX_NATIVE_CALL n_slice_free(AMX *amx, const cell *params)
+{
+  cell s;
+  cell *hp = NULL;
+  if (params[0] < (cell)sizeof(cell) || params[1] == 0) return 0;
+  s = params[1];
+  if (amx_GetAddr(amx, s, &hp) == AMX_ERR_NONE && hp != NULL) {
+    if (hp[0] != 0)
+      vmheap_free_addr(hp[0]);
+  }
+  vmheap_free_addr(s);
+  return 0;
+}
+
 static cell AMX_NATIVE_CALL n_slice_clone(AMX *amx, const cell *params)
 {
   cell s, ndata, hdr;
@@ -947,6 +961,7 @@ static const AMX_NATIVE_INFO rt_natives[] = {
   { "__slice_lit_rev",    n_slice_lit_rev    },
   { "__slice_copy",       n_slice_copy       },
   { "__slice_clone",      n_slice_clone      },
+  { "__slice_free",       n_slice_free       },
   { "__slice_reserve",    n_slice_reserve    },
   { "__slice_shrink",     n_slice_shrink     },
   { "__oop_alloc",        n_oop_alloc        },

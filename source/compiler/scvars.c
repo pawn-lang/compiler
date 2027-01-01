@@ -124,6 +124,7 @@ SC_VDEFINE int sc_slice_rt_injected = FALSE;
 SC_VDEFINE int sc_last_expr_ident = 0;
 SC_VDEFINE cell sc_last_expr_constval = 0;
 SC_VDEFINE int sc_last_expr_is_string = FALSE;
+SC_VDEFINE int sc_last_expr_is_slice = FALSE;
 SC_VDEFINE int sc_last_expr_strict_type = stNONE;
 SC_VDEFINE int sc_last_expr_is_json_elem = FALSE;
 SC_VDEFINE int sc_last_expr_is_file_read = FALSE;
