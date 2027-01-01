@@ -735,6 +735,7 @@ SC_FUNC int assemble(FILE *fout,FILE *fin)
   AMX_HEADER hdr;
   AMX_FUNCSTUBNT func;
   int numpublics,numnatives,numlibraries,numpubvars,numtags,padding;
+  int max_exported_name;
   long nametablesize,nameofs;
   #if PAWN_CELL_SIZE > 32
     char line[512];
@@ -770,6 +771,7 @@ SC_FUNC int assemble(FILE *fout,FILE *fin)
 
   writeerror=FALSE;
   nametablesize=sizeof(int16_t);
+  max_exported_name=0;
   numpublics=0;
   numnatives=0;
   numpubvars=0;
@@ -798,6 +800,8 @@ SC_FUNC int assemble(FILE *fout,FILE *fin)
         assert(strlen(sym->name)<=sNAMEMAX);
         strcpy(alias,sym->name);
       } /* if */
+      if ((int)strlen(alias)>max_exported_name)
+        max_exported_name=(int)strlen(alias);
       nametablesize+=strlen(alias)+1;
     } /* if */
   } /* for */
@@ -810,6 +814,8 @@ SC_FUNC int assemble(FILE *fout,FILE *fin)
       if (constptr->value>0) {
         assert(!strempty(constptr->name));
         numlibraries++;
+        if ((int)strlen(constptr->name)>max_exported_name)
+          max_exported_name=(int)strlen(constptr->name);
         nametablesize+=strlen(constptr->name)+1;
       } /* if */
     } /* for */
@@ -821,6 +827,8 @@ SC_FUNC int assemble(FILE *fout,FILE *fin)
     if ((constptr->value & PUBLICTAG)!=0) {
       assert(!strempty(constptr->name));
       numtags++;
+      if ((int)strlen(constptr->name)>max_exported_name)
+        max_exported_name=(int)strlen(constptr->name);
       nametablesize+=strlen(constptr->name)+1;
     } /* if */
   } /* for */
@@ -1005,10 +1013,19 @@ SC_FUNC int assemble(FILE *fout,FILE *fin)
     } /* if */
   } /* for */
 
-  /* write the "maximum name length" field in the name table */
+  /* write the "maximum name length" field in the name table:
+   * keep 31 when all exported entries fit in classic SA-MP's 31-char limit
+   * so samp-server 0.3.7 loads the .amx without AMX_ERR_FORMAT, and expand
+   * up to sNAMEMAX only when an exported symbol actually exceeds 31 chars.
+   */
   assert(nameofs==hdr.nametable+nametablesize);
   pc_resetbin(fout,hdr.nametable);
-  count=sNAMEMAX;
+  {
+    int hdr_namemax=(max_exported_name<=31) ? 31 : max_exported_name;
+    if (pc_namemax<31 && max_exported_name<=pc_namemax)
+      hdr_namemax=pc_namemax;
+    count=(int16_t)hdr_namemax;
+  }
   #if BYTE_ORDER==BIG_ENDIAN
     align16(&count);
   #endif

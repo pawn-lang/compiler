@@ -3852,14 +3852,14 @@ SC_FUNC int lex(cell *lexvalue,char **lexsym)
     while (alphanum(*lptr)){
       _lexstr[i]=*lptr;
       lptr+=1;
-      if (i<sNAMEMAX)
+      if (i<pc_namemax)
         i+=1;
       else
         toolong=1;
     } /* while */
     _lexstr[i]='\0';
     if (toolong)
-      error(200,_lexstr,sNAMEMAX);  /* symbol too long, truncated to sNAMEMAX chars */
+      error(200,_lexstr,pc_namemax);  /* symbol too long, truncated to pc_namemax chars */
     if (_lexstr[0]==PUBLIC_CHAR && _lexstr[1]=='\0') {
       _lextok=PUBLIC_CHAR;  /* '@' all alone is not a symbol, it is an operator */
     } else if (_lexstr[0]=='_' && _lexstr[1]=='\0') {
@@ -4787,9 +4787,9 @@ SC_FUNC void ns_mangle(char *dest, size_t destsz, const char *name)
     return;
   }
   snprintf(buf, sizeof buf, "%s::%s", sc_namespace, name);
-  if (strlen(buf) > sNAMEMAX) {
-    buf[sNAMEMAX] = '\0';
-    error(200, buf, sNAMEMAX);
+  if ((int)strlen(buf) > pc_namemax) {
+    buf[pc_namemax] = '\0';
+    error(200, buf, pc_namemax);
   }
   strlcpy(dest, buf, (int)destsz);
 }
@@ -4827,9 +4827,9 @@ SC_FUNC int lex_qualified_symbol(char *dest, size_t destsz, const char *first)
       strcat(buf, str);
     }
   }
-  if (strlen(buf) > sNAMEMAX) {
-    buf[sNAMEMAX] = '\0';
-    error(200, buf, sNAMEMAX);
+  if ((int)strlen(buf) > pc_namemax) {
+    buf[pc_namemax] = '\0';
+    error(200, buf, pc_namemax);
   }
   strlcpy(dest, buf, (int)destsz);
   return qualified;

@@ -1074,6 +1074,7 @@ SC_FUNC void ns_mangle(char *dest, size_t destsz, const char *name);
 SC_FUNC int lex_qualified_symbol(char *dest, size_t destsz, const char *first);
 SC_VDECL int pc_naked;        /* if true mark following function as naked */
 SC_VDECL int pc_compat;       /* running in compatibility mode? */
+SC_VDECL int pc_namemax;      /* active max symbol / AMX nametable length (31..sNAMEMAX) */
 SC_VDECL int pc_recursion;    /* enable detailed recursion report? */
 
 SC_VDECL constvalue_root sc_automaton_tab; /* automaton table */

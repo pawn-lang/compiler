@@ -994,6 +994,7 @@ int pc_compile(int argc, char *argv[])
   pc_size_report=FALSE;
   pc_size_report_top=15;
   pc_opt_size=FALSE;
+  pc_namemax=sNAMEMAX;
   sc_loop_depth=0;
   diag_init();
   cache_init();
@@ -1079,7 +1080,7 @@ int pc_compile(int argc, char *argv[])
   } /* if */
   cache_flags_hash=cache_compute_flags_hash(VERSION_INT,(int)sizeof(cell),sc_debug,
                                             pc_optimize,sc_packstr,sc_needsemicolon,
-                                            sc_dataalign,(pc_compat | (pc_vm_native ? 2 : 0) | (pc_opt_size ? 4 : 0)),sc_ctrlchar_org,NULL);
+                                            sc_dataalign,(pc_compat | (pc_vm_native ? 2 : 0) | (pc_opt_size ? 4 : 0) | ((pc_namemax & 0xFF) << 8)),sc_ctrlchar_org,NULL);
   if (!pc_size_report && !sc_asmfile && !sc_listing && strempty(errfname) && get_sourcefile(1)==NULL &&
       cache_get_mode()>=CACHE_AUTO) {
     if (cache_try_restore(inpfname,binfname,cache_flags_hash)) {
@@ -1808,6 +1809,20 @@ static void parseoptions(int argc,char **argv,char *oname,char *ename,char *pnam
           int n=atoi(v);
           pc_size_report_top=(n>=0) ? n : 15;
         }
+      } else if (strncmp(opt,"target=",7)==0) {
+        const char *tgt=opt+7;
+        if (strcmp(tgt,"samp")==0) {
+          pc_namemax=31;
+          pc_vm_native=FALSE;
+        } else if (strcmp(tgt,"omp")==0 || strcmp(tgt,"openmp")==0) {
+          pc_namemax=sNAMEMAX;
+          pc_vm_native=FALSE;
+        } else if (strcmp(tgt,"vm")==0) {
+          pc_namemax=sNAMEMAX;
+          pc_vm_native=TRUE;
+        } else {
+          about();
+        }
       } else {
         about();
       }
@@ -1903,6 +1918,13 @@ static void parseoptions(int argc,char **argv,char *oname,char *ename,char *pnam
         if (*(ptr+1)!='\0')
           about();
         sc_listing=TRUE;        /* skip second pass & code generation */
+        break;
+      case 'N':
+        i=atoi(option_value(ptr));
+        if (i>=sEXPMAX && i<=sNAMEMAX)
+          pc_namemax=i;
+        else
+          about();
         break;
       case 'o':
         if (oname)
@@ -2051,9 +2073,9 @@ static void parseoptions(int argc,char **argv,char *oname,char *ename,char *pnam
       #endif
     } else if ((ptr=strchr(argv[arg],'='))!=NULL) {
       i=(int)(ptr-argv[arg]);
-      if (i>sNAMEMAX) {
-        i=sNAMEMAX;
-        error(200,argv[arg],sNAMEMAX);  /* symbol too long, truncated to sNAMEMAX chars */
+      if (i>pc_namemax) {
+        i=pc_namemax;
+        error(200,argv[arg],pc_namemax);  /* symbol too long, truncated to pc_namemax chars */
       } /* if */
       strlcpy(str,argv[arg],i+1);       /* str holds symbol name */
       i=atoi(ptr+1);
@@ -2290,6 +2312,7 @@ static void about(void)
 #endif
     pc_printf("         -i<name> path for include files\n");
     pc_printf("         -l       create list file (preprocess only)\n");
+    pc_printf("         -N<num>  maximum symbol/AMX nametable length (%d..%d, default=%d; use -N31 for SA-MP 0.3.7)\n", sEXPMAX, sNAMEMAX, pc_namemax);
     pc_printf("         -o<name> set base name of (P-code) output file\n");
     pc_printf("         -O<num>  optimization level (default=-O%d)\n",pc_optimize);
     pc_printf("             0    no optimization\n");
@@ -2309,6 +2332,7 @@ static void about(void)
     pc_printf("         -X<num>  abstract machine size limit in bytes\n");
     pc_printf("         -XD<num> abstract machine data/stack size limit in bytes\n");
     pc_printf("         --size-report[=N|all] print AMX size and optimization statistics\n");
+    pc_printf("         --target=<samp|omp|vm> preset target (samp=-N31 -V-, omp=-N63 -V-, vm=-N63 -V+)\n");
     pc_printf("         -V[+/-]  use VM-native C runtime for amxrun/pawnruns (default=%c)\n", pc_vm_native ? '+' : '-');
     pc_printf("         -Z[+/-]  run in compatibility mode (default=%c)\n",pc_compat ? '+' : '-');
     pc_printf("         -E[+/-]  turn warnings in to errors\n");
@@ -2610,8 +2634,8 @@ static void parse(void)
           break;
         } /* if */
         if (sc_namespace[0]!='\0') {
-          if (strlen(sc_namespace)+2+strlen(str)>sNAMEMAX) {
-            error(200,sc_namespace,sNAMEMAX);
+          if ((int)(strlen(sc_namespace)+2+strlen(str))>pc_namemax) {
+            error(200,sc_namespace,pc_namemax);
           } else {
             strcat(sc_namespace,"::");
             strcat(sc_namespace,str);
