@@ -98,7 +98,7 @@ class PCodeCheckTest:
   def run(self):
     args = ['-d0', self.name + '.pwn']
     if self.extra_args is not None:
-      args += extra_args
+      args += self.extra_args
     process, stdout, stderr = run_compiler(args=args)
     if process.returncode != 0:
       self.fail_reason = \

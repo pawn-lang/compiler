@@ -1,5 +1,5 @@
+cmake_minimum_required(VERSION 3.10)
 project(pawnamx C)
-cmake_minimum_required(VERSION 2.8)
 
 # check for optional include files
 include(CheckIncludeFile)

@@ -84,6 +84,8 @@
 
 #if HAVE_ALLOCA_H
   #include <alloca.h>
+#elif defined _MSC_VER
+  #include <malloc.h>
 #endif
 #if defined __WIN32__ || defined _WIN32 || defined WIN32 /* || defined __MSDOS__ */
   #if !defined alloca

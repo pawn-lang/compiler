@@ -3,3 +3,8 @@ build
 .vscode
 build_release
 agy
+.pawn-cache/
+*.pcache
+*.pch
+source/compiler/tests/*.amx
+source/compiler/tests/*.lst

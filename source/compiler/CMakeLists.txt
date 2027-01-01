@@ -1,5 +1,5 @@
+cmake_minimum_required(VERSION 3.10)
 project(pawnc C)
-cmake_minimum_required(VERSION 2.8)
 
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../../cmake)
 
@@ -97,7 +97,7 @@ set(PAWNC_SRCS
   scmemfil.c
   scstate.c
   scvars.c
-  version.h)
+  ${CMAKE_CURRENT_BINARY_DIR}/version.h)
 set_source_files_properties(sc1.c COMPILE_FLAGS -DNO_MAIN)
 if(WIN32)
   set(PAWNC_SRCS ${PAWNC_SRCS} libpawnc.rc)

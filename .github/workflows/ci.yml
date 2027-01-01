@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure (Win32)
+        run: cmake -S source/compiler -B build -A Win32 -DBUILD_TESTING=ON
+
+      - name: Build (Release)
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pawnc-windows-x86
+          path: |
+            build/Release/pawncc.exe
+            build/Release/pawnc.dll
+            build/Release/pawndisasm.exe
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install 32-bit toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib
+
+      - name: Configure (Linux x86)
+        run: >
+          cmake -S source/compiler -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_FLAGS="-m32"
+          -DBUILD_TESTING=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pawnc-linux-x86
+          path: |
+            build/pawncc
+            build/libpawnc.so
+            build/pawndisasm
