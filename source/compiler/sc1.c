@@ -351,6 +351,63 @@ static void oop_reset_classes(void)
   sc_num_vslots = 0;
 }
 
+SC_FUNC void oop_pch_reset(void)
+{
+  oop_reset_classes();
+}
+
+SC_FUNC int oop_pch_get_class_count(void)
+{
+  return sc_num_classes;
+}
+
+SC_FUNC const class_info_t *oop_pch_get_class(int idx)
+{
+  if (idx < 0 || idx >= sc_num_classes)
+    return NULL;
+  return &sc_classes[idx];
+}
+
+SC_FUNC int oop_pch_append_class(const class_info_t *cls)
+{
+  class_info_t *dst;
+  int j;
+  if (cls == NULL || sc_num_classes >= sMAX_CLASSES)
+    return FALSE;
+  dst = &sc_classes[sc_num_classes++];
+  memcpy(dst, cls, sizeof(class_info_t));
+  for (j = 0; j < dst->num_fields && j < sMAX_CLASS_FIELDS; j++) {
+    if (cls->fields[j].def_str != NULL) {
+      size_t slen = strlen(cls->fields[j].def_str);
+      dst->fields[j].def_str = (char *)malloc(slen + 1);
+      if (dst->fields[j].def_str != NULL)
+        memcpy(dst->fields[j].def_str, cls->fields[j].def_str, slen + 1);
+    }
+  }
+  return TRUE;
+}
+
+SC_FUNC int oop_pch_get_vslot_count(void)
+{
+  return sc_num_vslots;
+}
+
+SC_FUNC const char *oop_pch_get_vslot(int idx)
+{
+  if (idx < 0 || idx >= sc_num_vslots)
+    return NULL;
+  return sc_vslot_names[idx];
+}
+
+SC_FUNC void oop_pch_append_vslot(const char *name)
+{
+  if (name == NULL || sc_num_vslots >= 64)
+    return;
+  strncpy(sc_vslot_names[sc_num_vslots], name, sNAMEMAX);
+  sc_vslot_names[sc_num_vslots][sNAMEMAX] = '\0';
+  sc_num_vslots++;
+}
+
 static int sc_pending_async = FALSE;
 
 SC_FUNC int strict_type_from_name(const char *name)

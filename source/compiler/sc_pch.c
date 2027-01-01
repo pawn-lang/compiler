@@ -41,6 +41,13 @@ extern void        sc_statelist_get_node(const void *node, const void **next_out
                                          int *fsa_out, int *listid_out,
                                          const int **states_out, int *numstates_out);
 extern void        sc_statelist_append_raw(int fsa, int listid, const int *states, int numstates);
+extern void        oop_pch_reset(void);
+extern int         oop_pch_get_class_count(void);
+extern const class_info_t *oop_pch_get_class(int idx);
+extern int         oop_pch_append_class(const class_info_t *cls);
+extern int         oop_pch_get_vslot_count(void);
+extern const char *oop_pch_get_vslot(int idx);
+extern void        oop_pch_append_vslot(const char *name);
 
 /* -------------------------------------------------------------------------
  * Dynamic Growable Byte Buffer for Serialization
@@ -143,7 +150,7 @@ static int buf_read_str_alloc(pch_buf_t *b, char **out)
  * ------------------------------------------------------------------------- */
 
 #define PCH_MAGIC   0x32484350U /* 'P','C','H','2' */
-#define PCH_FMT_VER 7U
+#define PCH_FMT_VER 8U
 
 typedef struct s_pch_header {
     uint32_t magic;
@@ -174,6 +181,7 @@ static pch_dep_t    *g_pch_deps = NULL;
 static int           g_pch_dep_count = 0;
 
 static size_t        g_pch_subst_offset = 0;
+static size_t        g_pch_oop_offset = 0;
 static short         g_pch_saved_fnumber = 0;
 static int           g_pch_pre_dep_count = 0;
 static uint8_t       g_pch_warn_disable[32];
@@ -203,6 +211,8 @@ void pch_shutdown(void)
     g_pch_cp_line = 0;
     g_pch_fpos_size = 0;
     g_pch_main_prefix_hash = 0;
+    g_pch_subst_offset = 0;
+    g_pch_oop_offset = 0;
     free(g_pch_pass1_buf.data);
     memset(&g_pch_pass1_buf, 0, sizeof(g_pch_pass1_buf));
     cache_stream_free(&g_pch_pass2_stream);
@@ -421,6 +431,16 @@ void pch_capture_pass1_state(void)
         buf_write_i32(b, (int32_t)sym->lnumber);
         buf_write_i16(b, (int16_t)sym->is_inline_func);
         buf_write_u8(b, (uint8_t)sym->strict_type);
+        buf_write_i32(b, (int32_t)sym->class_id);
+        buf_write_i32(b, (int32_t)sym->exact_class_id);
+        buf_write_u8(b, (uint8_t)sym->own_mode);
+        buf_write_u8(b, (uint8_t)sym->own_mut);
+        buf_write_u8(b, (uint8_t)sym->own_const);
+        buf_write_u8(b, (uint8_t)sym->own_ret);
+        buf_write_i32(b, (int32_t)sym->own_decl_line);
+        buf_write_i32(b, (int32_t)sym->own_decl_file);
+        buf_write_u8(b, (uint8_t)sym->has_constval);
+        buf_write_cell(b, sym->constval_init);
         buf_write_str(b, sym->documentation);
 
         buf_write_i32(b, find_sym_index(sym_arr, sym_count, sym->parent));
@@ -463,6 +483,11 @@ void pch_capture_pass1_state(void)
                 buf_write_u8(b, (uint8_t)arg->is_slice);
                 buf_write_u8(b, (uint8_t)arg->is_string);
                 buf_write_u8(b, (uint8_t)arg->strict_type);
+                buf_write_i32(b, (int32_t)arg->class_id);
+                buf_write_i32(b, (int32_t)arg->exact_class_id);
+                buf_write_u8(b, (uint8_t)arg->own_mode);
+                buf_write_u8(b, (uint8_t)arg->own_mut);
+                buf_write_u8(b, (uint8_t)arg->own_const);
                 if (arg->hasdefault) {
                     if (arg->ident == iARRAY || arg->ident == iREFARRAY) {
                         buf_write_i32(b, arg->defvalue.array.size);
@@ -519,6 +544,8 @@ void pch_capture_pass1_state(void)
     buf_write_i32(b, pc_memflags);
     buf_write_i32(b, pc_compat);
     buf_write_i32(b, pc_vm_native);
+    buf_write_i32(b, pc_opt_size);
+    buf_write_i32(b, pc_namemax);
     buf_write_i32(b, pc_addlibtable);
     buf_write_i32(b, sc_need_slice_rt);
     buf_write_i32(b, sc_need_json_rt);
@@ -562,7 +589,164 @@ void pch_capture_pass1_state(void)
         }
     }
 
+    /* 8. OOP classes, interfaces & vtable slots */
+    {
+        int ncls = oop_pch_get_class_count();
+        int nvslots = oop_pch_get_vslot_count();
+        int ci, j;
+        buf_write_i32(b, (int32_t)ncls);
+        for (ci = 0; ci < ncls; ci++) {
+            const class_info_t *cls = oop_pch_get_class(ci);
+            buf_write_i32(b, (int32_t)cls->id);
+            buf_write_str(b, cls->name);
+            buf_write_i32(b, (int32_t)cls->parent_id);
+            buf_write_i32(b, (int32_t)cls->is_interface);
+            buf_write_i32(b, (int32_t)cls->num_ifaces);
+            for (j = 0; j < cls->num_ifaces && j < sMAX_CLASS_IFACES; j++)
+                buf_write_i32(b, (int32_t)cls->iface_ids[j]);
+            buf_write_i32(b, (int32_t)cls->num_fields);
+            for (j = 0; j < cls->num_fields && j < sMAX_CLASS_FIELDS; j++) {
+                const class_field_t *f = &cls->fields[j];
+                buf_write_str(b, f->name);
+                buf_write_i32(b, (int32_t)f->offset);
+                buf_write_i32(b, (int32_t)f->tag);
+                buf_write_u8(b, (uint8_t)f->strict_type);
+                buf_write_u8(b, (uint8_t)f->is_string);
+                buf_write_u8(b, (uint8_t)f->is_private);
+                buf_write_i32(b, (int32_t)f->owner_class_id);
+                buf_write_i32(b, (int32_t)f->field_class_id);
+                buf_write_i32(b, (int32_t)f->has_default);
+                buf_write_cell(b, f->def_val);
+                buf_write_str(b, f->def_str);
+            }
+            buf_write_i32(b, (int32_t)cls->num_methods);
+            for (j = 0; j < cls->num_methods && j < sMAX_CLASS_METHODS; j++) {
+                const class_method_t *m = &cls->methods[j];
+                buf_write_str(b, m->name);
+                buf_write_str(b, m->mangled);
+                buf_write_i32(b, (int32_t)m->owner_class_id);
+                buf_write_u8(b, (uint8_t)m->is_private);
+                buf_write_u8(b, (uint8_t)m->is_virtual);
+                buf_write_u8(b, (uint8_t)m->is_override);
+            }
+            buf_write_i32(b, (int32_t)cls->has_constructor);
+            buf_write_str(b, cls->ctor_mangled);
+            buf_write_i32(b, (int32_t)cls->has_destructor);
+            buf_write_i32(b, (int32_t)cls->dtor_is_virtual);
+            buf_write_str(b, cls->dtor_mangled);
+        }
+        buf_write_i32(b, (int32_t)nvslots);
+        for (ci = 0; ci < nvslots; ci++)
+            buf_write_str(b, oop_pch_get_vslot(ci));
+    }
+
     free(sym_arr);
+}
+
+static int read_oop_tables(pch_buf_t *b)
+{
+    int32_t ncls = 0, nvslots = 0, ci, j;
+    oop_pch_reset();
+    if (!buf_read_i32(b, &ncls) || ncls < 0 || ncls > sMAX_CLASSES)
+        return 0;
+    for (ci = 0; ci < ncls; ci++) {
+        class_info_t cls;
+        char *s = NULL;
+        int32_t v = 0;
+        memset(&cls, 0, sizeof(cls));
+        if (!buf_read_i32(b, &v)) return 0;
+        cls.id = v;
+        if (!buf_read_str_alloc(b, &s)) return 0;
+        if (s) { strncpy(cls.name, s, sNAMEMAX); cls.name[sNAMEMAX] = '\0'; free(s); s = NULL; }
+        if (!buf_read_i32(b, &cls.parent_id) ||
+            !buf_read_i32(b, &cls.is_interface) ||
+            !buf_read_i32(b, &cls.num_ifaces) ||
+            cls.num_ifaces < 0 || cls.num_ifaces > sMAX_CLASS_IFACES)
+            return 0;
+        for (j = 0; j < cls.num_ifaces; j++) {
+            if (!buf_read_i32(b, &cls.iface_ids[j])) return 0;
+        }
+        if (!buf_read_i32(b, &cls.num_fields) || cls.num_fields < 0 || cls.num_fields > sMAX_CLASS_FIELDS)
+            return 0;
+        for (j = 0; j < cls.num_fields; j++) {
+            class_field_t *f = &cls.fields[j];
+            uint8_t fst = 0, fis = 0, fip = 0;
+            if (!buf_read_str_alloc(b, &s)) return 0;
+            if (s) { strncpy(f->name, s, sNAMEMAX); f->name[sNAMEMAX] = '\0'; free(s); s = NULL; }
+            if (!buf_read_i32(b, &f->offset) ||
+                !buf_read_i32(b, &f->tag) ||
+                !buf_read_u8(b, &fst) ||
+                !buf_read_u8(b, &fis) ||
+                !buf_read_u8(b, &fip) ||
+                !buf_read_i32(b, &f->owner_class_id) ||
+                !buf_read_i32(b, &f->field_class_id) ||
+                !buf_read_i32(b, &f->has_default) ||
+                !buf_read_cell(b, &f->def_val) ||
+                !buf_read_str_alloc(b, &f->def_str)) {
+                for (int k = 0; k <= j; k++) free(cls.fields[k].def_str);
+                return 0;
+            }
+            f->strict_type = (char)fst;
+            f->is_string = (char)fis;
+            f->is_private = (char)fip;
+        }
+        if (!buf_read_i32(b, &cls.num_methods) || cls.num_methods < 0 || cls.num_methods > sMAX_CLASS_METHODS) {
+            for (int k = 0; k < cls.num_fields; k++) free(cls.fields[k].def_str);
+            return 0;
+        }
+        for (j = 0; j < cls.num_methods; j++) {
+            class_method_t *m = &cls.methods[j];
+            uint8_t mp = 0, mv = 0, mo = 0;
+            if (!buf_read_str_alloc(b, &s)) {
+                for (int k = 0; k < cls.num_fields; k++) free(cls.fields[k].def_str);
+                return 0;
+            }
+            if (s) { strncpy(m->name, s, sNAMEMAX); m->name[sNAMEMAX] = '\0'; free(s); s = NULL; }
+            if (!buf_read_str_alloc(b, &s)) {
+                for (int k = 0; k < cls.num_fields; k++) free(cls.fields[k].def_str);
+                return 0;
+            }
+            if (s) { strncpy(m->mangled, s, sNAMEMAX); m->mangled[sNAMEMAX] = '\0'; free(s); s = NULL; }
+            if (!buf_read_i32(b, &m->owner_class_id) ||
+                !buf_read_u8(b, &mp) ||
+                !buf_read_u8(b, &mv) ||
+                !buf_read_u8(b, &mo)) {
+                for (int k = 0; k < cls.num_fields; k++) free(cls.fields[k].def_str);
+                return 0;
+            }
+            m->is_private = (char)mp;
+            m->is_virtual = (char)mv;
+            m->is_override = (char)mo;
+        }
+        if (!buf_read_i32(b, &cls.has_constructor) ||
+            !buf_read_str_alloc(b, &s)) {
+            for (int k = 0; k < cls.num_fields; k++) free(cls.fields[k].def_str);
+            return 0;
+        }
+        if (s) { strncpy(cls.ctor_mangled, s, sNAMEMAX); cls.ctor_mangled[sNAMEMAX] = '\0'; free(s); s = NULL; }
+        if (!buf_read_i32(b, &cls.has_destructor) ||
+            !buf_read_i32(b, &cls.dtor_is_virtual) ||
+            !buf_read_str_alloc(b, &s)) {
+            for (int k = 0; k < cls.num_fields; k++) free(cls.fields[k].def_str);
+            return 0;
+        }
+        if (s) { strncpy(cls.dtor_mangled, s, sNAMEMAX); cls.dtor_mangled[sNAMEMAX] = '\0'; free(s); s = NULL; }
+        oop_pch_append_class(&cls);
+        for (int k = 0; k < cls.num_fields; k++)
+            free(cls.fields[k].def_str);
+    }
+    if (!buf_read_i32(b, &nvslots) || nvslots < 0 || nvslots > 64)
+        return 0;
+    for (ci = 0; ci < nvslots; ci++) {
+        char *vs = NULL;
+        if (!buf_read_str_alloc(b, &vs))
+            return 0;
+        if (vs != NULL) {
+            oop_pch_append_vslot(vs);
+            free(vs);
+        }
+    }
+    return 1;
 }
 
 int pch_restore_pass1_state(void *inpf_org_handle, char *inpfname_buf, int *out_fline)
@@ -656,8 +840,11 @@ int pch_restore_pass1_state(void *inpf_org_handle, char *inpfname_buf, int *out_
         symbol *sym = (symbol *)calloc(1, sizeof(symbol));
         char *nm = NULL, *doc = NULL;
         uint8_t vc = 0, id = 0, fl = 0, st = 0, xkind = 0, dkind = 0;
+        uint8_t om = 0, omu = 0, omc = 0, omr = 0, hcv = 0;
         int16_t usg = 0, inl = 0;
         int32_t cmp = 0, tg = 0, fn = 0, ln = 0;
+        int32_t cid = 0, ecid = 0, odln = 0, odfi = 0;
+        cell cvi = 0;
 
         if (!sym) return 0;
         sym_arr[s] = sym;
@@ -677,6 +864,16 @@ int pch_restore_pass1_state(void *inpf_org_handle, char *inpfname_buf, int *out_
             !buf_read_i32(b, &ln) ||
             !buf_read_i16(b, &inl) ||
             !buf_read_u8(b, &st) ||
+            !buf_read_i32(b, &cid) ||
+            !buf_read_i32(b, &ecid) ||
+            !buf_read_u8(b, &om) ||
+            !buf_read_u8(b, &omu) ||
+            !buf_read_u8(b, &omc) ||
+            !buf_read_u8(b, &omr) ||
+            !buf_read_i32(b, &odln) ||
+            !buf_read_i32(b, &odfi) ||
+            !buf_read_u8(b, &hcv) ||
+            !buf_read_cell(b, &cvi) ||
             !buf_read_str_alloc(b, &doc))
             return 0;
 
@@ -690,6 +887,16 @@ int pch_restore_pass1_state(void *inpf_org_handle, char *inpfname_buf, int *out_
         sym->lnumber  = ln;
         sym->is_inline_func = inl;
         sym->strict_type    = (char)st;
+        sym->class_id       = cid;
+        sym->exact_class_id = ecid;
+        sym->own_mode       = (char)om;
+        sym->own_mut        = (char)omu;
+        sym->own_const      = (char)omc;
+        sym->own_ret        = (char)omr;
+        sym->own_decl_line  = odln;
+        sym->own_decl_file  = odfi;
+        sym->has_constval   = (char)hcv;
+        sym->constval_init  = cvi;
         sym->documentation  = doc;
 
         if (!buf_read_i32(b, &parent_idx[s]) ||
@@ -726,7 +933,8 @@ int pch_restore_pass1_state(void *inpf_org_handle, char *inpfname_buf, int *out_
                     arginfo *arg = &sym->dim.arglist[a];
                     char *anm = NULL;
                     uint8_t aid = 0, aus = 0, hasd = 0, issl = 0, isst = 0, ast = 0;
-                    int32_t nt = 0, nd = 0, dvt = 0;
+                    uint8_t aom = 0, aomu = 0, aomc = 0;
+                    int32_t nt = 0, nd = 0, dvt = 0, acid = 0, aecid = 0;
                     if (!buf_read_str_alloc(b, &anm)) return 0;
                     if (anm) { strncpy(arg->name, anm, sNAMEMAX); arg->name[sNAMEMAX] = '\0'; free(anm); }
                     if (!buf_read_u8(b, &aid) || !buf_read_u8(b, &aus) || !buf_read_i32(b, &nt))
@@ -745,7 +953,12 @@ int pch_restore_pass1_state(void *inpf_org_handle, char *inpfname_buf, int *out_
                         !buf_read_i32(b, &dvt) ||
                         !buf_read_u8(b, &issl) ||
                         !buf_read_u8(b, &isst) ||
-                        !buf_read_u8(b, &ast))
+                        !buf_read_u8(b, &ast) ||
+                        !buf_read_i32(b, &acid) ||
+                        !buf_read_i32(b, &aecid) ||
+                        !buf_read_u8(b, &aom) ||
+                        !buf_read_u8(b, &aomu) ||
+                        !buf_read_u8(b, &aomc))
                         return 0;
                     arg->numdim = nd;
                     arg->hasdefault = hasd;
@@ -753,6 +966,11 @@ int pch_restore_pass1_state(void *inpf_org_handle, char *inpfname_buf, int *out_
                     arg->is_slice = (char)issl;
                     arg->is_string = (char)isst;
                     arg->strict_type = (char)ast;
+                    arg->class_id = acid;
+                    arg->exact_class_id = aecid;
+                    arg->own_mode = (char)aom;
+                    arg->own_mut = (char)aomu;
+                    arg->own_const = (char)aomc;
                     if (hasd) {
                         if (arg->ident == iARRAY || arg->ident == iREFARRAY) {
                             uint8_t has_data = 0;
@@ -879,6 +1097,8 @@ int pch_restore_pass1_state(void *inpf_org_handle, char *inpfname_buf, int *out_
             !buf_read_i32(b, &pc_memflags) ||
             !buf_read_i32(b, &pc_compat) ||
             !buf_read_i32(b, &pc_vm_native) ||
+            !buf_read_i32(b, &pc_opt_size) ||
+            !buf_read_i32(b, &pc_namemax) ||
             !buf_read_i32(b, &pc_addlibtable) ||
             !buf_read_i32(b, &sc_need_slice_rt) ||
             !buf_read_i32(b, &sc_need_json_rt) ||
@@ -925,6 +1145,9 @@ int pch_restore_pass1_state(void *inpf_org_handle, char *inpfname_buf, int *out_
                 }
             }
         }
+        g_pch_oop_offset = b->pos;
+        if (!read_oop_tables(b))
+            return 0;
     }
 
     /* Seek inpf_org to right after checkpoint line (immune to Windows text-mode fgetpos quirks) */
@@ -997,8 +1220,11 @@ int pch_restore_for_reparse(void *inpf_org_handle, int *out_fline)
         char *nm = NULL, *doc = NULL;
         cell addr = 0, codeaddr = 0;
         uint8_t vc = 0, id = 0, fl = 0, st = 0, xkind = 0, dkind = 0;
+        uint8_t om = 0, omu = 0, omc = 0, omr = 0, hcv = 0;
         int16_t usg = 0, inl = 0;
         int32_t cmp = 0, tg = 0, fn = 0, ln = 0;
+        int32_t cid = 0, ecid = 0, odln = 0, odfi = 0;
+        cell cvi = 0;
         int32_t pidx = -1, cidx = -1, midx = -1;
 
         if (!buf_read_str_alloc(b, &nm) ||
@@ -1007,7 +1233,13 @@ int pch_restore_for_reparse(void *inpf_org_handle, int *out_fline)
             !buf_read_i16(b, &usg) || !buf_read_u8(b, &fl) ||
             !buf_read_i32(b, &cmp) || !buf_read_i32(b, &tg) ||
             !buf_read_i32(b, &fn) || !buf_read_i32(b, &ln) ||
-            !buf_read_i16(b, &inl) || !buf_read_u8(b, &st) || !buf_read_str_alloc(b, &doc) ||
+            !buf_read_i16(b, &inl) || !buf_read_u8(b, &st) ||
+            !buf_read_i32(b, &cid) || !buf_read_i32(b, &ecid) ||
+            !buf_read_u8(b, &om) || !buf_read_u8(b, &omu) ||
+            !buf_read_u8(b, &omc) || !buf_read_u8(b, &omr) ||
+            !buf_read_i32(b, &odln) || !buf_read_i32(b, &odfi) ||
+            !buf_read_u8(b, &hcv) || !buf_read_cell(b, &cvi) ||
+            !buf_read_str_alloc(b, &doc) ||
             !buf_read_i32(b, &pidx) || !buf_read_i32(b, &cidx) || !buf_read_i32(b, &midx) ||
             !buf_read_u8(b, &xkind)) {
             free(nm); free(doc); return 0;
@@ -1031,7 +1263,8 @@ int pch_restore_for_reparse(void *inpf_org_handle, int *out_fline)
                     arginfo tmp_arg;
                     arginfo *arg = parsed_arglist ? &parsed_arglist[a] : &tmp_arg;
                     char *anm = NULL; uint8_t aid = 0, aus = 0, hasd = 0, issl = 0, isst = 0, ast = 0;
-                    int32_t nt = 0, nd = 0, dvt = 0;
+                    uint8_t aom = 0, aomu = 0, aomc = 0;
+                    int32_t nt = 0, nd = 0, dvt = 0, acid = 0, aecid = 0;
                     memset(&tmp_arg, 0, sizeof(tmp_arg));
                     if (!buf_read_str_alloc(b, &anm) || !buf_read_u8(b, &aid) || !buf_read_u8(b, &aus) || !buf_read_i32(b, &nt)) { free(anm); free(nm); free(doc); return 0; }
                     if (parsed_arglist && anm) { strncpy(arg->name, anm, sNAMEMAX); arg->name[sNAMEMAX] = '\0'; }
@@ -1043,9 +1276,12 @@ int pch_restore_for_reparse(void *inpf_org_handle, int *out_fline)
                         if (parsed_arglist) arg->tags = tt; else free(tt);
                     }
                     if (!buf_read_i32(b, &nd) || !buf_read(b, arg->dim, sizeof(arg->dim)) || !buf_read(b, arg->idxtag, sizeof(arg->idxtag)) ||
-                        !buf_read_u8(b, &hasd) || !buf_read_i32(b, &dvt) || !buf_read_u8(b, &issl) || !buf_read_u8(b, &isst) || !buf_read_u8(b, &ast)) { free(nm); free(doc); return 0; }
+                        !buf_read_u8(b, &hasd) || !buf_read_i32(b, &dvt) || !buf_read_u8(b, &issl) || !buf_read_u8(b, &isst) || !buf_read_u8(b, &ast) ||
+                        !buf_read_i32(b, &acid) || !buf_read_i32(b, &aecid) || !buf_read_u8(b, &aom) || !buf_read_u8(b, &aomu) || !buf_read_u8(b, &aomc)) { free(nm); free(doc); return 0; }
                     arg->numdim = nd; arg->hasdefault = hasd; arg->defvalue_tag = dvt;
                     arg->is_slice = (char)issl; arg->is_string = (char)isst; arg->strict_type = (char)ast;
+                    arg->class_id = acid; arg->exact_class_id = aecid;
+                    arg->own_mode = (char)aom; arg->own_mut = (char)aomu; arg->own_const = (char)aomc;
                     if (hasd) {
                         if (aid == iARRAY || aid == iREFARRAY) {
                             int32_t sz = 0, asz = 0; cell adr = 0; uint8_t hd = 0;
@@ -1099,7 +1335,13 @@ int pch_restore_for_reparse(void *inpf_org_handle, int *out_fline)
             sym->usage = (short)usg; sym->flags = (char)fl;
             sym->compound = cmp; sym->tag = tg;
             sym->fnumber = fn; sym->lnumber = ln;
-            sym->is_inline_func = inl; sym->strict_type = (char)st; sym->documentation = doc; doc = NULL;
+            sym->is_inline_func = inl; sym->strict_type = (char)st;
+            sym->class_id = cid; sym->exact_class_id = ecid;
+            sym->own_mode = (char)om; sym->own_mut = (char)omu;
+            sym->own_const = (char)omc; sym->own_ret = (char)omr;
+            sym->own_decl_line = odln; sym->own_decl_file = odfi;
+            sym->has_constval = (char)hcv; sym->constval_init = cvi;
+            sym->documentation = doc; doc = NULL;
             if (xkind == 1) sym->x.lib = get_const_by_index(&libname_tab, lidx);
             else { sym->x.tags.index = ti; sym->x.tags.field = tf; }
             if (dkind == 1) sym->dim.arglist = parsed_arglist;
@@ -1122,6 +1364,12 @@ int pch_restore_for_reparse(void *inpf_org_handle, int *out_fline)
 
     if (g_pch_has_warn)
         sc_set_warnstack_disable(g_pch_warn_disable, sizeof(g_pch_warn_disable));
+
+    if (g_pch_oop_offset > 0 && g_pch_oop_offset <= b->len) {
+        b->pos = g_pch_oop_offset;
+        if (!read_oop_tables(b))
+            return 0;
+    }
 
     pch_seek_pass1_checkpoint(inpf_org_handle, out_fline);
     return 1;
